@@ -27,21 +27,18 @@ const OUT = process.argv[2] || 'demo-video';
     await p.waitForTimeout(350);
     await p.mouse.down(); await p.waitForTimeout(90); await p.mouse.up();
   }
-  await clickEl(p.locator('.cta'));
-  await p.waitForFunction(() => document.querySelectorAll('button').length > 0 && [...document.querySelectorAll('button')].filter(b => b.textContent.includes('これにする')).length === 3, null, { timeout: 30000 });
-  await p.waitForTimeout(2500);
-  await clickEl(p.locator('button:has-text("これにする")').first());
-  await p.locator('button:has-text("申請する")').waitFor({ timeout: 30000 });
-  await p.waitForTimeout(1500);
-  // Edit a bound field: the new value flows into the action context.
-  const purpose = p.locator('.surface-wrap input[type="text"], .surface-wrap input:not([type])').first();
-  await clickEl(purpose);
-  await p.keyboard.press('End');
-  await p.keyboard.type(' ＋ 見積提示', { delay: 90 });
   await p.waitForTimeout(800);
-  await clickEl(p.locator('button:has-text("申請する")'));
-  await p.locator('text=カレンダー').first().waitFor({ timeout: 30000 });
-  await p.waitForTimeout(3500);
+  await clickEl(p.locator('button.primary'));
+  // Quotes stream in; the third agent is rejected twice.
+  await p.waitForTimeout(8500);
+  // Pick a configuration on the first quote and order it.
+  await clickEl(p.locator('.surface button:has-text("32GB")').first());
+  await p.waitForTimeout(900);
+  await clickEl(p.locator('.surface button:has-text("この構成で発注申請")').first());
+  await p.waitForTimeout(3800);
+  // The host restyles everything, partner UIs included.
+  await clickEl(p.locator('.seg button:has-text("ダーク")'));
+  await p.waitForTimeout(3200);
   const v = p.video();
   await ctx.close(); await b.close();
   console.log(await v.path());

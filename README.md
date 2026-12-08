@@ -1,29 +1,34 @@
-# hello-a2ui — 「チャットの返事が業務アプリになる」A2UI デモ
+# hello-a2ui — 社外のエージェントを、自社プロダクトに安全に招き入れる
 
 ![screenshot](docs/screenshot.png)
 
-🎬 デモ動画: [`docs/a2ui-demo.mp4`](docs/a2ui-demo.mp4)（1920×1080 / 27 秒）
+🎬 デモ動画: [`docs/a2ui-demo.mp4`](docs/a2ui-demo.mp4)（1920×1080 / 22 秒）
 
-[A2UI](https://a2ui.org)（Agent-to-User Interface）v1.0 を使ったデモアプリです。
-出張手配エージェントに「来週木曜、大阪で商談。手配して」と頼むと、**文章ではなく、その場で必要な UI** が返ってきます。
+[A2UI](https://a2ui.org)（Agent-to-User Interface）v1.0 のデモです。
+架空の法人購買プロダクト「KOBAI」で、購買申請から**社外 3 社のエージェント**に見積を依頼します。
+各社のエージェントは見積 UI を A2UI（JSON）で返し、KOBAI は自社のコンポーネントとデザインで描画します。
 
-| ステップ | エージェントが送る UI | ユーザー操作 → エージェント |
+| | 何が起きるか | 誰に効くか |
 | --- | --- | --- |
-| 1. 依頼 | 新幹線の候補カード（検索結果が 1 件ずつストリーミングで増える）＋座席の希望チップ＋帰りの便チェック | 「これにする」→ `select_train`（便 ID・座席・帰りの便の有無） |
-| 2. 申請 | 値が入った出張申請フォーム（目的・日付・承認者・費用・規程チェック） | 目的を書き換えて「申請する」→ `submit_application`（**書き換えた値**が context に乗る） |
-| 3. 完了 | ステータスカード。承認 → 発券 → カレンダー登録をエージェントが**同じ UI に**リアルタイムで送り続ける | — |
+| 1 | 社外エージェント（A2A）の見積 UI が、自社の画面に自然に収まる | CPO |
+| 2 | 新規取引先のエージェントが「法人カード番号の入力欄」を出そうとして拒否される。続けて「外部の決済ページへのリンク」を出そうとして、それも拒否される | CISO |
+| 3 | 構成を選んで発注申請すると、エージェントには action に指定した値（SKU・メモリ・台数）だけが返る | CISO / CTO |
+| 4 | テーマを切り替えると、社外エージェントの UI も自社のデザインに追従する | CPO / CTO |
 
-右側の「A2UI ストリーム」には、エージェントとアプリの間を流れる JSON がそのまま表示されます。
+## 拒否は演出ではなく、A2UI の検証そのもの
 
-- ⬇ **Agent → App**: `createSurface` / `updateComponents` / `updateDataModel`（UI の構造とデータ）
-- ⬆ **App → Agent**: `action`（ユーザー操作。バインドされたフォームの値つき）
+`app/src/a2ui/partnerCatalog.ts` で、社外エージェント用のカタログ `partner/v1` を定義しています。
+A2UI v1.0 の基本カタログから、表示と選択に必要な部品だけを残したサブセットです。
 
-## このデモで伝えたいこと（A2UI が効くところ）
+- 許可: `Text` `Icon` `Row` `Column` `List` `Card` `Divider` `Button` `ChoicePicker`
+- 不許可: `TextField` `DateTimeInput` `Image` `Video` などの部品と、`openUrl` 関数
 
-1. **UI を「コード」ではなく「データ」で送る**: エージェントが送るのは許可済みの部品カタログ（Card / List / TextField / ChoicePicker …）の組み合わせだけ。任意の HTML や JS は実行されないので、社外や他社のエージェントでも安全に UI を出せる。
-2. **見た目はアプリ側が決める**: 色・角丸などは CSS 変数（`--a2ui-*`）でホストアプリが決める。同じ JSON を React / Angular / Lit / Flutter などそれぞれの部品で描画できる。
-3. **ストリーミングと差分更新**: 骨組み → データ → リストの 1 件ずつ、と段階的に描画できる。描画後も `updateDataModel` で同じ UI を更新し続けられる（承認ステータスの更新など）。
-4. **双方向**: ボタン操作は構造化された `action` イベントとしてエージェントに返る。フォーム入力はデータモデルにバインドされ、そのまま context に乗る。
+`MessageProcessor` を `allowUnknownElements: false` で動かしているので、カタログにない部品や関数を含むメッセージは、`@a2ui/web_core` の検証で丸ごと拒否されます。拒否の理由は、仕様どおりの `error` メッセージとしてエージェントに返ります（右側の通信ログに出ている英語のエラーは、ライブラリが実際に返したものです）。
+
+```
+Unknown component type 'TextField' not found in catalog '.../partner/v1'.
+Unrecognized function 'openUrl'
+```
 
 ## 動かし方
 
@@ -33,12 +38,15 @@ npm install
 npm run dev
 ```
 
-http://localhost:5173 を開いて「▶ デモを再生」を押します。
+http://localhost:5173 を開いて「社外エージェントに見積を依頼（3 社）」を押します。
 
 ## 構成
 
-- `app/src/agent/travelAgent.ts` — A2UI v1.0 のメッセージを送るエージェント。デモを毎回同じ流れで再現できるように**台本で動かしています**（LLM は呼んでいません）。本番では `@a2ui/agent` / `a2ui-agent-sdk` を使った LLM エージェントが、SSE・WebSocket・A2A などで同じ形式のメッセージを送ります。
-- `app/src/App.tsx` — `@a2ui/web_core` の `MessageProcessor` と `@a2ui/react` の `A2uiSurface` で描画するチャット画面と、JSON インスペクタ。
-- `app/scripts/record-demo.cjs` — Playwright でデモ動画を録画するスクリプト（`npm run dev` を起動した状態で `node scripts/record-demo.cjs <出力先>` を実行）。
+- `app/src/a2ui/partnerCatalog.ts` — 社外エージェント用カタログと、検証を有効にした `MessageProcessor`
+- `app/src/agents/vendors.ts` — 3 社のエージェントが送る A2UI v1.0 メッセージ。デモを毎回同じ流れで再現するため**台本で動かしています**（LLM は呼んでいません）。本番では、各社のエージェントが A2A などで同じ形式のメッセージを送ります。
+- `app/src/App.tsx` — ホスト側の画面（購買申請、提案の表示、Agent Gateway の通信ログ）
+- `app/scripts/record-demo.cjs` — Playwright でデモ動画を録画するスクリプト（`npm run dev` を起動した状態で `node scripts/record-demo.cjs <出力先>` を実行）
 
-使用パッケージ: `@a2ui/react@0.17.0`, `@a2ui/web_core@0.17.0`, `@a2ui/markdown-it`, `material-symbols`
+企業名・製品名・URL はすべて架空です。
+
+使用パッケージ: `@a2ui/react@0.17.0`, `@a2ui/web_core@0.17.0`, `@a2ui/markdown-it`, `material-symbols`, `@fontsource-variable/inter`

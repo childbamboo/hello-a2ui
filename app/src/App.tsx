@@ -1,100 +1,85 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { MessageProcessor } from '@a2ui/web_core';
 import type { SurfaceModel } from '@a2ui/web_core';
-import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
 import { A2uiSurface, MarkdownContext } from '@a2ui/react';
 import type { ReactCatalogComponent } from '@a2ui/react';
 import { renderMarkdown } from '@a2ui/markdown-it';
-import { respond, type UserInput, type A2uiMessage } from './agent/travelAgent';
+import {
+  ALLOWED_COMPONENTS,
+  DENIED_EXAMPLES,
+  PARTNER_CATALOG_ID,
+  createPartnerProcessor,
+} from './a2ui/partnerCatalog';
+import {
+  QUOTE_TIMELINE,
+  VENDORS,
+  respondToAction,
+  vendorOfSurface,
+  type Msg,
+  type Step,
+  type VendorId,
+} from './agents/vendors';
 import './App.css';
 
 type Surface = SurfaceModel<ReactCatalogComponent>;
-
-type ChatItem =
-  | { id: number; kind: 'user'; text: string }
-  | { id: number; kind: 'agent'; text: string; typing: boolean }
-  | { id: number; kind: 'thinking'; label: string }
-  | { id: number; kind: 'surface'; surfaceId: string }
-  | { id: number; kind: 'action'; label: string };
-
-type LogItem = {
+type VendorStatus = 'idle' | 'waiting' | 'live' | 'blocked';
+type LogEntry = {
   id: number;
-  dir: 'down' | 'up';
-  title: string;
-  json: string;
   t: string;
+  vendor: string;
+  dir: 'in' | 'out';
+  kind: string;
+  result: 'ok' | 'blocked' | 'sent';
+  detail?: string;
 };
 
-const PROMPT = '来週木曜 12/17、大阪で 14 時から商談です。出張の手配をお願いします';
+const CAPTIONS = [
+  '',
+  '購買申請から、社外 3 社のエージェントに見積を依頼（A2A）',
+  '各社のエージェントは UI を JSON で返す。描画するのは自社のコンポーネント',
+  '許可していない部品（カード番号の入力欄・外部リンク）は、描画の前に拒否',
+  'ユーザーの操作は、指定された値だけが相手のエージェントに返る',
+  'テーマを変えても、社外エージェントの UI は自社のデザインに追従',
+];
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 let seq = 0;
-const nextId = () => ++seq;
+const now = () =>
+  new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-function describe(msg: A2uiMessage): string {
-  if ('createSurface' in msg) {
-    const m = msg.createSurface as { surfaceId: string };
-    return `createSurface · ${m.surfaceId}`;
-  }
-  if ('updateComponents' in msg) {
-    const m = msg.updateComponents as { surfaceId: string; components: unknown[] };
-    return `updateComponents · ${m.components.length} components`;
-  }
-  if ('updateDataModel' in msg) {
-    const m = msg.updateDataModel as { path: string };
-    return `updateDataModel · ${m.path}`;
-  }
-  return Object.keys(msg).filter((k) => k !== 'version')[0] ?? 'message';
+function explain(reason: string) {
+  if (reason.includes('TextField')) return '入力欄（法人カード番号）を表示しようとした';
+  if (reason.includes('openUrl')) return '外部サイト（決済ページ）へ誘導しようとした';
+  return '許可されていない部品を使おうとした';
 }
 
-const BUTTON_LABELS: Record<string, string> = {
-  select_train: '「これにする」をクリック',
-  submit_application: '「申請する」をクリック',
-  edit: '「便を変更」をクリック',
-  share: '「チームに共有」をクリック',
-  open_calendar: '「予定を確認」をクリック',
-};
+function kindOf(m: Msg) {
+  return Object.keys(m).find((k) => k !== 'version') ?? 'message';
+}
 
 export default function App() {
-  const [chat, setChat] = useState<ChatItem[]>([]);
-  const [log, setLog] = useState<LogItem[]>([]);
-  const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [stats, setStats] = useState({ down: 0, up: 0, bytes: 0 });
-  const busyRef = useRef(false);
-  const chatEnd = useRef<HTMLDivElement>(null);
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [caption, setCaption] = useState(0);
+  const [prStatus, setPrStatus] = useState<'draft' | 'quoting' | 'approval'>('draft');
+  const [status, setStatus] = useState<Record<VendorId, VendorStatus>>({
+    towa: 'idle',
+    minato: 'idle',
+    next: 'idle',
+  });
+  const [blockedReason, setBlockedReason] = useState<Record<string, string[]>>({});
+  const [log, setLog] = useState<LogEntry[]>([]);
+  const [surfaces, setSurfaces] = useState<Map<string, Surface>>(new Map());
   const logEnd = useRef<HTMLDivElement>(null);
-  const runTurnRef = useRef<(i: UserInput) => Promise<void>>(async () => {});
+  const handleActionRef = useRef<(a: { name: string; surfaceId: string; context?: unknown }) => void>(
+    () => {},
+  );
 
-  const pushLog = useCallback((dir: LogItem['dir'], title: string, payload: unknown) => {
-    const json = JSON.stringify(payload, null, 2);
-    setLog((l) => [
-      ...l,
-      { id: nextId(), dir, title, json, t: new Date().toLocaleTimeString('ja-JP') },
-    ]);
-    setStats((s) => ({
-      down: s.down + (dir === 'down' ? 1 : 0),
-      up: s.up + (dir === 'up' ? 1 : 0),
-      bytes: s.bytes + JSON.stringify(payload).length,
-    }));
+  const addLog = useCallback((e: Omit<LogEntry, 'id' | 't'>) => {
+    setLog((l) => [...l, { ...e, id: ++seq, t: now() }]);
   }, []);
 
-  const [processor] = useState(
-    () =>
-      new MessageProcessor([basicCatalog], (action) => {
-        // Renderer → Agent: a user interaction, as a structured A2UI event.
-        const envelope = { version: '1.0', action };
-        if (busyRef.current) return;
-        pushLog('up', `action · ${action.name}`, envelope);
-        runTurnRef.current({
-          type: 'action',
-          name: action.name,
-          surfaceId: action.surfaceId,
-          context: (action.context ?? {}) as Record<string, unknown>,
-        });
-      }),
+  const [processor] = useState(() =>
+    createPartnerProcessor((action) => handleActionRef.current(action)),
   );
-  const [surfaces, setSurfaces] = useState<Map<string, Surface>>(new Map());
 
   useEffect(() => {
     const sync = () => setSurfaces(new Map(processor.model.surfacesMap) as Map<string, Surface>);
@@ -106,209 +91,266 @@ export default function App() {
     };
   }, [processor]);
 
-  // Keep the newest content in view, including when a surface grows as data streams in.
-  const chatInner = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = chatInner.current;
-    if (!el) return;
-    const scroll = () => chatEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    const ro = new ResizeObserver(scroll);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
   useEffect(() => {
     logEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [log]);
 
-  const runTurn = useCallback(
-    async (userInput: UserInput) => {
-      busyRef.current = true;
-      setBusy(true);
-      if (userInput.type === 'text') {
-        setChat((c) => [...c, { id: nextId(), kind: 'user', text: userInput.text }]);
-      } else {
-        setChat((c) => [
-          ...c,
-          { id: nextId(), kind: 'action', label: BUTTON_LABELS[userInput.name] ?? userInput.name },
-        ]);
+  /** Every inbound agent message goes through the A2UI validator first. */
+  const deliver = useCallback(
+    (step: Step) => {
+      const vendor = VENDORS.find((v) => v.id === step.vendorId)!;
+      const kind = kindOf(step.message);
+      const errors = processor.processMessagesWithErrors([step.message]);
+      if (errors.length === 0) {
+        addLog({ vendor: vendor.name, dir: 'in', kind, result: 'ok' });
+        setStatus((s) => ({ ...s, [vendor.id]: 'live' }));
+        return;
       }
-      await sleep(400);
-
-      for (const ev of respond(userInput)) {
-        if (ev.kind === 'thinking') {
-          const id = nextId();
-          setChat((c) => [...c, { id, kind: 'thinking', label: ev.label }]);
-          await sleep(ev.ms);
-          setChat((c) => c.filter((x) => x.id !== id));
-        } else if (ev.kind === 'text') {
-          const id = nextId();
-          setChat((c) => [...c, { id, kind: 'agent', text: '', typing: true }]);
-          const chars = Array.from(ev.text);
-          for (let i = 1; i <= chars.length; i += 2) {
-            const partial = chars.slice(0, i).join('');
-            setChat((c) => c.map((x) => (x.id === id ? { ...x, text: partial } : x)));
-            await sleep(18);
-          }
-          setChat((c) =>
-            c.map((x) => (x.id === id ? { ...x, text: ev.text, typing: false } : x)),
-          );
-        } else {
-          await sleep(ev.delayMs ?? 300);
-          pushLog('down', describe(ev.message), ev.message);
-          processor.processMessages([ev.message] as never);
-          if ('createSurface' in ev.message) {
-            const sid = (ev.message.createSurface as { surfaceId: string }).surfaceId;
-            setChat((c) => [...c, { id: nextId(), kind: 'surface', surfaceId: sid }]);
-          }
-        }
-      }
-      busyRef.current = false;
-      setBusy(false);
+      const reasons = errors.map((e) => e.error.message);
+      setBlockedReason((r) => ({ ...r, [vendor.id]: [...(r[vendor.id] ?? []), ...reasons] }));
+      setTimeout(() => document.getElementById(`vendor-${vendor.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
+      setStatus((s) => ({ ...s, [vendor.id]: 'blocked' }));
+      addLog({
+        vendor: vendor.name,
+        dir: 'in',
+        kind,
+        result: 'blocked',
+        detail: errors.map((e) => `${e.error.path ?? ''}\n${e.error.message}`).join('\n'),
+      });
+      addLog({
+        vendor: vendor.name,
+        dir: 'out',
+        kind: 'error',
+        result: 'sent',
+        detail: JSON.stringify(errors[0], null, 2),
+      });
     },
-    [processor, pushLog],
+    [processor, addLog],
   );
-  runTurnRef.current = runTurn;
 
-  const send = (text: string) => {
-    if (!text.trim() || busy) return;
-    setInput('');
-    void runTurn({ type: 'text', text });
+  const play = useCallback(
+    async (steps: Step[]) => {
+      let t = 0;
+      for (const s of steps) {
+        await sleep(s.at - t);
+        t = s.at;
+        deliver(s);
+        if (s.vendorId === 'next' && kindOf(s.message) === 'updateComponents') setCaption(3);
+      }
+    },
+    [deliver],
+  );
+
+  handleActionRef.current = (action) => {
+    const vendorId = vendorOfSurface(action.surfaceId);
+    const vendor = VENDORS.find((v) => v.id === vendorId)!;
+    const context = (action.context ?? {}) as Record<string, unknown>;
+    addLog({
+      vendor: vendor.name,
+      dir: 'out',
+      kind: `action · ${action.name}`,
+      result: 'sent',
+      detail: JSON.stringify({ context }, null, 2),
+    });
+    setCaption(4);
+    setPrStatus('approval');
+    void play(respondToAction(vendorId, context));
   };
 
-  const typePrompt = async () => {
-    if (busy || chat.length) return;
-    const chars = Array.from(PROMPT);
-    for (let i = 1; i <= chars.length; i++) {
-      setInput(chars.slice(0, i).join(''));
-      await sleep(35);
-    }
-    await sleep(350);
-    send(PROMPT);
+  const requestQuotes = async () => {
+    if (prStatus !== 'draft') return;
+    setPrStatus('quoting');
+    setCaption(1);
+    setStatus({ towa: 'waiting', minato: 'waiting', next: 'waiting' });
+    VENDORS.forEach((v) =>
+      addLog({ vendor: v.name, dir: 'out', kind: 'A2A · 見積依頼', result: 'sent' }),
+    );
+    setTimeout(() => setCaption(2), 1200);
+    await play(QUOTE_TIMELINE);
+  };
+
+  const switchTheme = (t: 'light' | 'dark') => {
+    setTheme(t);
+    if (prStatus === 'approval') setCaption(5);
   };
 
   return (
     <MarkdownContext.Provider value={renderMarkdown}>
-      <div className="shell">
+      <div className={`app ${theme}`}>
         <header className="topbar">
           <div className="brand">
-            <span className="logo">A2UI</span>
-            <div>
-              <h1>チャットの返事が「業務アプリ」になる</h1>
-              <p>
-                エージェントは UI を <b>コードではなく JSON（データ）</b> で送る。アプリはそれを
-                ネイティブ部品で安全に描画する。
-              </p>
-            </div>
+            <span className="mark">K</span>
+            <span className="word">KOBAI</span>
+            <span className="product">購買</span>
           </div>
-          <div className="pill">A2UI v1.0 · @a2ui/react</div>
+          {caption > 0 ? (
+            <div className="caption" key={caption}>
+              <span className="num">{caption}</span>
+              {CAPTIONS[caption]}
+            </div>
+          ) : (
+            <div className="search">
+              <span className="material-symbols-outlined">search</span>申請・発注・取引先を検索
+            </div>
+          )}
+          <div className="top-right">
+            <div className="seg" role="group" aria-label="テーマ">
+              <button className={theme === 'light' ? 'on' : ''} onClick={() => switchTheme('light')}>
+                ライト
+              </button>
+              <button className={theme === 'dark' ? 'on' : ''} onClick={() => switchTheme('dark')}>
+                ダーク
+              </button>
+            </div>
+            <span className="avatar">TN</span>
+          </div>
         </header>
 
-        <main className="grid">
-          <section className="chat">
-            <div className="chat-head">
-              <span className="dot" /> 出張手配エージェント
-              <span className="muted">— 社内アプリ</span>
-            </div>
-            <div className="chat-body">
-              <div className="chat-inner" ref={chatInner}>
-              {chat.length === 0 && (
-                <div className="empty">
-                  <p>文章で答える代わりに、その場で必要な UI を組み立てて返すエージェントです。</p>
-                  <button className="cta" onClick={typePrompt}>
-                    ▶ デモを再生
-                  </button>
+        <div className="body">
+          <nav className="side">
+            {[
+              ['home', 'ホーム'],
+              ['description', '購買申請'],
+              ['local_shipping', '発注'],
+              ['storefront', 'サプライヤー'],
+              ['task_alt', '承認'],
+              ['shield', 'Agent Gateway'],
+            ].map(([icon, label]) => (
+              <div key={label} className={`nav ${label === '購買申請' ? 'active' : ''}`}>
+                <span className="material-symbols-outlined">{icon}</span>
+                {label}
+              </div>
+            ))}
+          </nav>
+
+          <main className="main">
+            <div className="crumb">購買申請 / PR-2026-0417</div>
+            <section className="pr">
+              <div className="pr-top">
+                <div>
+                  <h1>開発チーム向けノート PC 40 台の調達</h1>
+                  <div className="meta">
+                    <span>
+                      <em>申請者</em>田中 直樹
+                    </span>
+                    <span>
+                      <em>予算</em>¥8,400,000
+                    </span>
+                    <span>
+                      <em>希望納期</em>2027/01/15
+                    </span>
+                    <span className={`badge ${prStatus}`}>
+                      {prStatus === 'draft' ? '下書き' : prStatus === 'quoting' ? '見積中' : '承認待ち'}
+                    </span>
+                  </div>
                 </div>
-              )}
-              {chat.map((item) => {
-                switch (item.kind) {
-                  case 'user':
-                    return (
-                      <div key={item.id} className="msg user">
-                        {item.text}
+                <button className="primary" disabled={prStatus !== 'draft'} onClick={requestQuotes}>
+                  社外エージェントに見積を依頼（3 社）
+                </button>
+              </div>
+            </section>
+
+            <div className="sec-head">
+              <h2>サプライヤーからの提案</h2>
+              <span>社外エージェントが A2UI で送信 · 自社のコンポーネントで描画</span>
+            </div>
+
+            <div className="vendors">
+              {VENDORS.map((v) => {
+                const st = status[v.id];
+                const s = surfaces.get(`quote-${v.id}`);
+                return (
+                  <div key={v.id} id={`vendor-${v.id}`} className={`vendor st-${st}`}>
+                    <div className="v-head">
+                      <span className="v-name">{v.name}</span>
+                      <span className="v-agent">{v.agent}</span>
+                      <span className={`trust ${v.trust}`}>{v.trustLabel}</span>
+                    </div>
+                    {st === 'idle' && <div className="placeholder">未依頼</div>}
+                    {st === 'waiting' && !s && (
+                      <div className="placeholder">
+                        <span className="spin" /> 応答を待っています…
                       </div>
-                    );
-                  case 'agent':
-                    return (
-                      <div key={item.id} className="msg agent">
-                        {item.text}
-                        {item.typing && <span className="caret" />}
-                      </div>
-                    );
-                  case 'thinking':
-                    return (
-                      <div key={item.id} className="thinking">
-                        <span className="spinner" /> {item.label}
-                      </div>
-                    );
-                  case 'action':
-                    return (
-                      <div key={item.id} className="action-chip">
-                        👆 {item.label} <span>→ action イベントをエージェントへ送信</span>
-                      </div>
-                    );
-                  case 'surface': {
-                    const s = surfaces.get(item.surfaceId);
-                    return s ? (
-                      <div key={item.id} className="surface-wrap">
-                        <div className="surface-tag">A2UI surface · {item.surfaceId}</div>
+                    )}
+                    {st !== 'blocked' && s && (
+                      <div className="surface">
                         <A2uiSurface surface={s} />
                       </div>
-                    ) : null;
-                  }
-                }
+                    )}
+                    {st === 'blocked' && (
+                      <div className="blocked">
+                        <span className="material-symbols-outlined">block</span>
+                        <div>
+                          <strong>この提案は表示されませんでした</strong>
+                          <p>許可されていない部品・機能が含まれていたため、描画の前に拒否しました。</p>
+                          <ul>
+                            {(blockedReason[v.id] ?? []).map((r) => (
+                              <li key={r}>
+                                <b>{explain(r)}</b>
+                                <code>{r.replace(`'${PARTNER_CATALOG_ID}'`, 'partner/v1')}</code>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
               })}
-              <div ref={chatEnd} />
+            </div>
+          </main>
+
+          <aside className="gateway">
+            <div className="gw-head">
+              <span className="material-symbols-outlined">shield</span>
+              Agent Gateway
+              <span className="live">ポリシー適用中</span>
+            </div>
+            <div className="policy">
+              <div className="p-row">
+                <span className="p-label">社外エージェント用カタログ</span>
+                <code>partner/v1</code>
+              </div>
+              <div className="chips">
+                {ALLOWED_COMPONENTS.map((c) => (
+                  <span key={c} className="chip ok">
+                    {c}
+                  </span>
+                ))}
+                {DENIED_EXAMPLES.map((c) => (
+                  <span key={c} className="chip ng">
+                    {c}
+                  </span>
+                ))}
+              </div>
+              <div className="p-note">
+                エージェントに返すのは action に指定された値だけ。画面のデータは送らない。
               </div>
             </div>
-            <form
-              className="composer"
-              onSubmit={(e) => {
-                e.preventDefault();
-                send(input);
-              }}
-            >
-              <input
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="例：来週木曜、大阪で商談。出張の手配をお願い"
-                disabled={busy}
-              />
-              <button disabled={busy || !input.trim()}>送信</button>
-            </form>
-          </section>
-
-          <section className="inspector">
-            <div className="insp-head">
-              <span>A2UI ストリーム</span>
-              <span className="counts">
-                <span className="down">⬇ {stats.down}</span>
-                <span className="up">⬆ {stats.up}</span>
-                <span>{(stats.bytes / 1024).toFixed(1)} KB</span>
-              </span>
+            <div className="log-head">
+              <span>通信ログ</span>
+              <span className="muted">A2UI v1.0</span>
             </div>
-            <div className="legend">
-              <span className="down">⬇ Agent → App：UI 構造とデータ</span>
-              <span className="up">⬆ App → Agent：ユーザー操作</span>
-            </div>
-            <div className="insp-body">
-              {log.length === 0 && (
-                <div className="insp-empty">ここにエージェントとアプリの間を流れる JSON が表示されます</div>
-              )}
-              {log.map((l, i) => (
-                <div key={l.id} className={`log ${l.dir}${i < log.length - 3 ? ' old' : ''}`}>
-                  <div className="log-title">
-                    <span>
-                      {l.dir === 'down' ? '⬇' : '⬆'} {l.title}
+            <div className="log">
+              {log.length === 0 && <div className="log-empty">まだ通信はありません</div>}
+              {log.map((e) => (
+                <div key={e.id} className={`entry r-${e.result} d-${e.dir}`}>
+                  <div className="e-line">
+                    <span className="e-t">{e.t}</span>
+                    <span className="e-dir">{e.dir === 'in' ? '受信' : '送信'}</span>
+                    <span className="e-kind">{e.kind}</span>
+                    <span className="e-res">
+                      {e.result === 'ok' ? '検証 OK' : e.result === 'blocked' ? '拒否' : ''}
                     </span>
-                    <span className="t">{l.t}</span>
                   </div>
-                  <pre>{l.json}</pre>
+                  <div className="e-vendor">{e.vendor}</div>
+                  {e.detail && <pre>{e.detail}</pre>}
                 </div>
               ))}
               <div ref={logEnd} />
             </div>
-          </section>
-        </main>
+          </aside>
+        </div>
       </div>
     </MarkdownContext.Provider>
   );
