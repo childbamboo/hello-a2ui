@@ -44,6 +44,7 @@ const STATE_LABEL: Record<TaskState, string> = {
   idle: '',
   asking: '問い合わせ中',
   action: '選択待ち',
+  todo: 'やること 3 件',
   done: '確定',
   updating: '再確認中',
   blocked: 'ブロック',
@@ -68,6 +69,15 @@ const EXCERPTS: Partial<Record<TaskId, Excerpt[]>> = {
   gas: [{ need: 'slot', ids: ['slot', 'go'], hl: ['slot'], dom: '15–17', lead: 'ガスは選択肢を 1 つ出すだけ。画面の大きさも相手が決める。' }],
 };
 
+type Section = 'mine' | 'done' | 'none';
+const sectionOf = (st: TaskState): Section | null =>
+  st === 'done' ? 'done' : st === 'blocked' || st === 'manual' ? 'none' : st === 'updating' ? null : 'mine';
+const SECTIONS: { id: Section; title: string }[] = [
+  { id: 'mine', title: 'あなたの番' },
+  { id: 'done', title: '済み' },
+  { id: 'none', title: '対応不要' },
+];
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let seq = 0;
 const kindOf = (m: Msg) => Object.keys(m).find((k) => k !== 'version') ?? 'message';
@@ -89,10 +99,15 @@ export default function App() {
   const [specs, setSpecs] = useState<Partial<Record<TaskId, Record<string, { c: Comp; n: number }>>>>({});
   const [rejected, setRejected] = useState<{ comps: Comp[]; reason: string }[]>([]);
   const [focus, setFocus] = useState<Focus | null>(null);
+  const [summaries, setSummaries] = useState<Partial<Record<TaskId, string>>>({});
+  const [opened, setOpened] = useState<TaskId | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // A card being re-checked stays where it was until the company answers.
+  const lastSection = useRef<Partial<Record<TaskId, Section>>>({});
   const chatEnd = useRef<HTMLDivElement>(null);
   const onActionRef = useRef<(a: { name: string; surfaceId: string; context?: unknown }) => void>(() => {});
 
-  const addEvent = useCallback((e: Omit<Event, 'id'>) => setEvents((l) => [...l, { ...e, id: ++seq }].slice(-14)), []);
+  const addEvent = useCallback((e: Omit<Event, 'id'>) => setEvents((l) => [...l, { ...e, id: ++seq }].slice(-9)), []);
 
   const say = useCallback(async (role: Chat['role'], text: string) => {
     const id = ++seq;
@@ -155,6 +170,10 @@ export default function App() {
           addEvent({ dir: 'in', who: task.company, what: 'データ（金額・日付）' });
         }
       }
+      if (step.summary) {
+        const sm = step.summary;
+        setSummaries((s) => ({ ...s, [task.id]: sm }));
+      }
       if (step.state) {
         const st = step.state;
         setStates((s) => (s[task.id] === 'blocked' ? s : { ...s, [task.id]: st }));
@@ -176,20 +195,24 @@ export default function App() {
     [deliver],
   );
 
-  onActionRef.current = (action) => {
-    const taskId = taskOfSurface(action.surfaceId);
+  /** Sends the customer's choice to the company; `auto` = the customer's agent chose on their behalf. */
+  const act = (taskId: TaskId, name: string, context: Record<string, unknown>, auto = false) => {
     const task = TASKS.find((t) => t.id === taskId)!;
-    const context = (action.context ?? {}) as Record<string, unknown>;
-    const payload = { name: action.name, context };
-    addEvent({ dir: 'out', who: task.company, what: `${action.name} ${JSON.stringify(context)}` });
+    const payload = { name, context };
+    addEvent({ dir: 'out', who: task.company, what: `${auto ? '代理 · ' : ''}${name} ${JSON.stringify(context)}` });
+    if (auto) {
+      void play(respond(taskId, context));
+      return;
+    }
     setFocus({ kind: 'send', task: taskId, payload });
     void play(respond(taskId, context)).then(async () => {
       await sleep(900);
       setFocus((f) => (f?.kind === 'send' && f.task === taskId && EXCERPTS[taskId] ? { kind: 'recv', task: taskId } : f));
     });
   };
+  onActionRef.current = (action) => act(taskOfSurface(action.surfaceId), action.name, (action.context ?? {}) as Record<string, unknown>);
 
-  const done = TASKS.filter((t) => t.id !== 'scam' && states[t.id] === 'done').length;
+  const done = TASKS.filter((t) => t.id !== 'scam' && (states[t.id] === 'done' || states[t.id] === 'todo')).length;
   const total = TASKS.filter((t) => t.id !== 'scam').length;
 
   const runTurn = async (text: string) => {
@@ -203,18 +226,26 @@ export default function App() {
       setCaption(1);
       await say('agent', '手続きを 7 件洗い出しました。入居日 3/20（土）を基準に、各社のエージェントへ問い合わせます。');
       setStarted(true);
-      await play(INITIAL);
+      const initial = play(INITIAL);
+      await sleep(4600);
+      // The customer's own agent settles what needs no judgement, using saved preferences.
+      act('power', 'apply', { plan: 'std' }, true);
+      act('bank', 'schedule', {}, true);
+      await say('agent', '電気と銀行は、いつもの条件（標準プラン・登録済みの本人確認）で確定しておきました。');
+      await initial;
       await say('agent', '「格安引越ナビ」がマイナンバーの入力を求めてきたため、表示をブロックしました。残りは選ぶだけです。');
       setSuggest(PROMPT_2);
     } else {
       setCaption(3);
       setFocus(null);
+      setOpened(null);
       setMoveDate('3/22（月）');
       setDateFlash(true);
       setTimeout(() => setDateFlash(false), 1800);
       await say('agent', '入居日を 3/22（月）に変更し、関係する 5 社のエージェントに再確認します。');
       await play(RESCHEDULE);
-      await say('agent', '電気と銀行は自動で更新済みです。引越し・ガス・ネットは新しい候補から選んでください。平日割で引越し代が ¥30,000 下がります。');
+      setNotice('5 社に再確認 → 2 社は自動で更新、3 社は新しい候補を出し直し');
+      await say('agent', '電気と銀行は自動で更新しました。引越し・ネット・ガスは新しい候補から選んでください。平日割で引越し代が ¥30,000 下がります。');
     }
     setBusy(false);
   };
@@ -253,6 +284,48 @@ export default function App() {
   });
 
   const focusTask = focus ? TASKS.find((t) => t.id === focus.task)! : null;
+
+  const sectionFor = (id: TaskId): Section => {
+    const sec = sectionOf(states[id] ?? 'idle') ?? lastSection.current[id] ?? 'mine';
+    lastSection.current[id] = sec;
+    return sec;
+  };
+
+  const renderCard = (t: (typeof TASKS)[number]) => {
+    const st = states[t.id] ?? 'idle';
+    const s = surfaces.get(`task-${t.id}`);
+    const inFocus = focus?.task === t.id;
+    return (
+      <article key={t.id} data-task={t.id} className={`task st-${st} ${t.wide ? 'wide' : ''} ${inFocus ? 'in-focus' : ''}`}>
+        <div className="t-head">
+          <span className="t-label">{t.label}</span>
+          <span className="t-company">{t.company}</span>
+          {t.structure && s && st !== 'blocked' && EXCERPTS[t.id] && (
+            <button className="peek" onClick={() => setFocus(inFocus && focus?.kind === 'recv' ? null : { kind: 'recv', task: t.id })}>
+              正体を見る
+            </button>
+          )}
+          <span className={`status s-${st}`}>{STATE_LABEL[st]}</span>
+        </div>
+        {st === 'blocked' ? (
+          <div className="blocked">
+            <strong>この業者の画面は表示していません</strong>
+            <span>マイナンバーの入力欄と、外部の「本人確認ページ」へのリンクを出そうとしました。</span>
+          </div>
+        ) : st === 'manual' ? (
+          <div className="manual">マイナンバーカードで本人が申請（エージェントは代行しない）· 入居日から 14 日以内</div>
+        ) : s ? (
+          <div className="surface">
+            <A2uiSurface surface={s} />
+          </div>
+        ) : st === 'asking' ? (
+          <div className="asking">
+            <span className="spin" /> {t.agent} に問い合わせ中
+          </div>
+        ) : null}
+      </article>
+    );
+  };
 
   return (
     <MarkdownContext.Provider value={renderMarkdown}>
@@ -310,7 +383,10 @@ export default function App() {
                   <div>
                     <h1>福岡への引越し</h1>
                     <div className="keys">
-                      <span className={`key ${dateFlash ? 'flash' : ''}`}>入居日 {moveDate}</span>
+                      <span className={`key ${dateFlash ? 'flash' : ''}`}>
+                        入居日 <b>{moveDate}</b>
+                        <em>← 5 社がこの日付に依存</em>
+                      </span>
                       <span className="key">新居 福岡市中央区大名</span>
                     </div>
                   </div>
@@ -322,43 +398,44 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="tasks">
-                  {TASKS.map((t) => {
-                    const st = states[t.id] ?? 'idle';
-                    const s = surfaces.get(`task-${t.id}`);
-                    const inFocus = focus?.task === t.id;
-                    return (
-                      <article key={t.id} data-task={t.id} className={`task st-${st} ${t.wide ? 'wide' : ''} ${inFocus ? 'in-focus' : ''}`}>
-                        <div className="t-head">
-                          <span className="t-label">{t.label}</span>
-                          <span className="t-company">{t.company}</span>
-                          {t.structure && s && st !== 'blocked' && EXCERPTS[t.id] && (
-                            <button className="peek" onClick={() => setFocus(inFocus && focus?.kind === 'recv' ? null : { kind: 'recv', task: t.id })}>
-                              正体を見る
-                            </button>
-                          )}
-                          <span className={`status s-${st}`}>{STATE_LABEL[st]}</span>
+                {notice && <div className="notice">{notice}</div>}
+                {SECTIONS.map((sec) => {
+                  const list = TASKS.filter((t) => sectionFor(t.id) === sec.id);
+                  if (!list.length) return null;
+                  return (
+                    <section key={sec.id} className={`sec sec-${sec.id}`}>
+                      <h2>
+                        {sec.title}
+                        <span>{list.length}</span>
+                      </h2>
+                      {sec.id === 'done' ? (
+                        <div className="rows">
+                          {list.map((t) => {
+                            const st = states[t.id] ?? 'idle';
+                            const s = surfaces.get(`task-${t.id}`);
+                            return (
+                              <div key={t.id} data-task={t.id} className={`row-item st-${st}`}>
+                                <button className="row-line" onClick={() => setOpened(opened === t.id ? null : t.id)}>
+                                  <span className="t-label">{t.label}</span>
+                                  <span className="t-company">{t.company}</span>
+                                  <span className="r-sum">{summaries[t.id]}</span>
+                                  <span className={`status s-${st}`}>{STATE_LABEL[st]}</span>
+                                </button>
+                                {opened === t.id && s && (
+                                  <div className="surface">
+                                    <A2uiSurface surface={s} />
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
-                        {st === 'blocked' ? (
-                          <div className="blocked">
-                            <strong>この業者の画面は表示していません</strong>
-                            <span>マイナンバーの入力欄と、外部の「本人確認ページ」へのリンクを出そうとしました。</span>
-                          </div>
-                        ) : st === 'manual' ? (
-                          <div className="manual">マイナンバーカードで本人が申請（エージェントは代行しない）· 入居日から 14 日以内</div>
-                        ) : s ? (
-                          <div className="surface">
-                            <A2uiSurface surface={s} />
-                          </div>
-                        ) : st === 'asking' ? (
-                          <div className="asking">
-                            <span className="spin" /> {t.agent} に問い合わせ中
-                          </div>
-                        ) : null}
-                      </article>
-                    );
-                  })}
-                </div>
+                      ) : (
+                        <div className="tasks">{list.map(renderCard)}</div>
+                      )}
+                    </section>
+                  );
+                })}
               </>
             )}
           </main>

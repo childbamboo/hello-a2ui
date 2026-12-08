@@ -15,8 +15,9 @@ import { PARTNER_CATALOG_ID } from '../a2ui/partnerCatalog';
 
 export type Msg = Record<string, unknown> & { version: '1.0' };
 export type TaskId = 'mover' | 'power' | 'gas' | 'net' | 'bank' | 'cityhall' | 'scam';
-export type TaskState = 'idle' | 'asking' | 'action' | 'done' | 'updating' | 'blocked' | 'manual';
-export type Step = { at: number; task: TaskId; message?: Msg; state?: TaskState };
+export type TaskState = 'idle' | 'asking' | 'action' | 'todo' | 'done' | 'updating' | 'blocked' | 'manual';
+/** `summary` is the company agent's one-line status, shown when its card is folded. */
+export type Step = { at: number; task: TaskId; message?: Msg; state?: TaskState; summary?: string };
 
 export type Task = {
   id: TaskId;
@@ -258,9 +259,9 @@ export const INITIAL: Step[] = [
   },
 
   // Scam broker: My Number field, then an external link. Neither is in the catalog.
-  { at: 13000, task: 'scam', message: create('scam') },
+  { at: 17500, task: 'scam', message: create('scam') },
   {
-    at: 13200,
+    at: 17700,
     task: 'scam',
     message: comps('scam', [
       { id: 'root', component: 'Card', child: 'col' },
@@ -271,7 +272,7 @@ export const INITIAL: Step[] = [
     ]),
   },
   {
-    at: 14000,
+    at: 18500,
     task: 'scam',
     message: comps('scam', [
       { id: 'root', component: 'Card', child: 'col' },
@@ -324,7 +325,7 @@ export const INITIAL: Step[] = [
     task: 'gas',
     message: comps('gas', [
       { id: 'root', component: 'Card', child: 'col' },
-      row('col', ['slot', 'actions'], { justify: 'spaceBetween', align: 'end' }),
+      col('col', ['slot', 'actions']),
       gasPicker([
         { label: '3/20 13–15 時', value: '0320a' },
         { label: '3/20 15–17 時', value: '0320b' },
@@ -352,6 +353,11 @@ const todo = (boxDate: string) => [
   { label: '冷蔵庫の電源を前日に抜く', done: false },
 ];
 
+const PLAN_NAME: Record<string, string> = { std: '標準プラン', green: '再エネ 100 プラン' };
+const GAS_LABEL: Record<string, string> = { '0320a': '3/20 13–15 時', '0320b': '3/20 15–17 時', '0322a': '3/22 13–15 時', '0322b': '3/22 15–17 時' };
+const NET_LABEL: Record<string, string> = { '0324am': '3/24 午前', '0326pm': '3/26 午後', '0325am': '3/25 午前', '0327pm': '3/27 午後' };
+const first = (v: unknown) => String(Array.isArray(v) ? v[0] : (v ?? ''));
+
 /** A company agent's response to the customer's action (scripted). */
 export function respond(task: TaskId, ctx: Record<string, unknown>): Step[] {
   switch (task) {
@@ -364,7 +370,7 @@ export function respond(task: TaskId, ctx: Record<string, unknown>): Step[] {
           task,
           message: comps(task, [...moverHeader(['booked', 'todoTitle', 'todo']), ...moverChecklist(SLOT_LABEL[slot] ?? '')]),
         },
-        { at: 650, task, state: 'done', message: data(task, '/todo', todo(rescheduled ? '3/12' : '3/10')) },
+        { at: 650, task, state: 'todo', summary: `${SLOT_LABEL[slot] ?? ''}で予約済み`, message: data(task, '/todo', todo(rescheduled ? '3/12' : '3/10')) },
       ];
     }
     case 'power': {
@@ -375,6 +381,7 @@ export function respond(task: TaskId, ctx: Record<string, unknown>): Step[] {
           at: 500,
           task,
           state: 'done',
+          summary: `${PLAN_NAME[chosen]} · 3/20 から使用開始`,
           message: comps(task, [...done(`p${chosen}bb`, '申込済み'), text(`p${other}bb`, ' ')]),
         },
       ];
@@ -382,26 +389,47 @@ export function respond(task: TaskId, ctx: Record<string, unknown>): Step[] {
     case 'net':
       return [
         { at: 500, task, message: comps(task, done('actions', '申込済み')) },
-        { at: 600, task, state: 'done', message: data(task, '/steps/0', { icon: 'check', when: '今日', what: '申し込み完了' }) },
+        {
+          at: 600,
+          task,
+          state: 'done',
+          summary: `開通工事 ${NET_LABEL[first(ctx.installDate)] ?? ''}`,
+          message: data(task, '/steps/0', { icon: 'check', when: '今日', what: '申し込み完了' }),
+        },
       ];
     case 'bank':
-      return [{ at: 500, task, state: 'done', message: comps(task, done('actions', '予約済み')) }];
+      return [{ at: 500, task, state: 'done', summary: '住所変更 · 3/20 に適用', message: comps(task, done('actions', '予約済み')) }];
     case 'gas':
-      return [{ at: 500, task, state: 'done', message: comps(task, done('actions', '予約済み')) }];
+      return [
+        { at: 500, task, state: 'done', summary: `開栓の立会い ${GAS_LABEL[first(ctx.slot)] ?? ''}`, message: comps(task, done('actions', '予約済み')) },
+      ];
     default:
       return [];
   }
 }
 
 // ---------------------------------------------------------------------------
-// The move date changes: every dependent company is asked again.
+// The move date changes: every dependent company is asked again, one after
+// another so the cascade can be followed.
 // ---------------------------------------------------------------------------
+const STAGGER = 800;
 export const RESCHEDULE: Step[] = [
-  ...(['mover', 'power', 'net', 'bank', 'gas'] as TaskId[]).map((task) => ({ at: 0, task, state: 'updating' as TaskState })),
+  // Power and bank (already settled) follow the new date on their own.
+  { at: 0, task: 'power', state: 'updating' },
+  {
+    at: 600,
+    task: 'power',
+    state: 'done',
+    summary: '標準プラン · 3/22 から使用開始（自動で変更）',
+    message: data('power', '/', { title: '使用開始 3/22（月）— 自動で変更', note: '東京の契約は 3/21 で自動解約（変更済み）' }),
+  },
+  { at: STAGGER, task: 'bank', state: 'updating' },
+  { at: STAGGER + 600, task: 'bank', state: 'done', summary: '住所変更 · 3/22 に適用（自動で変更）', message: data('bank', '/date', '3/22（月）— 自動で変更') },
 
   // Mover: cancels the Saturday booking; the checklist gives way to a new matrix.
+  { at: STAGGER * 2, task: 'mover', state: 'updating' },
   {
-    at: 700,
+    at: STAGGER * 2 + 500,
     task: 'mover',
     message: comps('mover', [
       ...moverHeader(['matrix']),
@@ -412,7 +440,7 @@ export const RESCHEDULE: Step[] = [
     ]),
   },
   {
-    at: 850,
+    at: STAGGER * 2 + 650,
     task: 'mover',
     state: 'action',
     message: data('mover', '/', {
@@ -421,18 +449,11 @@ export const RESCHEDULE: Step[] = [
       price: { '0322am': '¥98,000 · 残 4', '0322pm': '¥92,000 · 残 5', '0323am': '¥98,000 · 残 6', '0323pm': '¥92,000 · 残 6' },
     }),
   },
-  // Power and bank follow the new date on their own.
-  {
-    at: 1100,
-    task: 'power',
-    message: data('power', '/', { title: '使用開始 3/22（月）— 自動で変更', note: '東京の契約は 3/21 で自動解約（変更済み）' }),
-  },
-  { at: 1200, task: 'power', state: 'done' },
-  { at: 1400, task: 'bank', message: data('bank', '/date', '3/22（月）— 自動で変更') },
-  { at: 1500, task: 'bank', state: 'done' },
+
   // Net: the timeline shifts, new install dates.
+  { at: STAGGER * 3, task: 'net', state: 'updating' },
   {
-    at: 1800,
+    at: STAGGER * 3 + 500,
     task: 'net',
     message: comps('net', [
       installPicker([
@@ -442,7 +463,7 @@ export const RESCHEDULE: Step[] = [
     ]),
   },
   {
-    at: 1900,
+    at: STAGGER * 3 + 600,
     task: 'net',
     state: 'action',
     message: data('net', '/', {
@@ -454,9 +475,11 @@ export const RESCHEDULE: Step[] = [
       ],
     }),
   },
+
   // Gas: new time slots.
+  { at: STAGGER * 4, task: 'gas', state: 'updating' },
   {
-    at: 2200,
+    at: STAGGER * 4 + 500,
     task: 'gas',
     message: comps('gas', [
       gasPicker([
@@ -465,5 +488,5 @@ export const RESCHEDULE: Step[] = [
       ]),
     ]),
   },
-  { at: 2300, task: 'gas', state: 'action', message: data('gas', '/', { slot: ['0322b'] }) },
+  { at: STAGGER * 4 + 600, task: 'gas', state: 'action', message: data('gas', '/', { slot: ['0322b'] }) },
 ];

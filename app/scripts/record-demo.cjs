@@ -1,9 +1,9 @@
 // Records the demo video. Run with the dev server up: node scripts/record-demo.cjs <out-dir>
-// The app is laid out at 1280x720 and scaled 1.5x into a 1920x1080 frame. A "camera"
+// The app is laid out at 1440x810 and scaled 4/3 into a 1920x1080 frame. A "camera"
 // (a transform on #root) zooms in on one card at a time and back out to the whole screen.
 const { chromium } = require('playwright');
 const OUT = process.argv[2] || 'demo-video';
-const BASE = 1.5;
+const BASE = 4 / 3;
 (async () => {
   const b = await chromium.launch();
   const ctx = await b.newContext({
@@ -14,7 +14,7 @@ const BASE = 1.5;
     window.addEventListener('DOMContentLoaded', () => {
       const st = document.createElement('style');
       st.textContent = `html,body{overflow:clip;background:#f6f6f4}
-        #root{width:1280px;height:720px;transform-origin:0 0;transform:translate(0px,0px) scale(${BASE});
+        #root{width:1440px;height:810px;transform-origin:0 0;transform:translate(0px,0px) scale(${BASE});
         transition:transform .9s cubic-bezier(.65,0,.35,1)}`;
       document.head.appendChild(st);
       const c = document.createElement('div');
@@ -50,8 +50,8 @@ const BASE = 1.5;
           const w = x1 - x0, h = y1 - y0;
           const s = Math.min(maxScale, (1920 * 0.94) / w, (1080 * 0.86) / h);
           let tx = 960 - (x0 + w / 2) * s, ty = 560 - (y0 + h / 2) * s;
-          tx = Math.min(0, Math.max(1920 - 1280 * s, tx));
-          ty = Math.min(0, Math.max(1080 - 720 * s, ty));
+          tx = Math.min(0, Math.max(1920 - 1440 * s, tx));
+          ty = Math.min(0, Math.max(1080 - 810 * s, ty));
           next = { tx, ty, s };
         }
         window.__cam = next;
@@ -79,59 +79,43 @@ const BASE = 1.5;
     await p.waitForTimeout(300);
     await p.mouse.down(); await p.waitForTimeout(90); await p.mouse.up();
   }
-  const task = (i) => p.locator('.task').nth(i);
-
-  // 1) One sentence to the user's own agent. Company UIs arrive (whole screen).
-  await clickEl(p.locator('.suggest'));
-  await task(4).locator('button:has-text("予約")').waitFor({ timeout: 30000 });
-  await p.waitForTimeout(700);
-
-  // Close-up on the mover with the explanation panel: the price table is just components.
+  const card = (id) => p.locator(`[data-task="${id}"]`);
   const panel = p.locator('.explain');
-  await camera([task(0).locator('.peek'), task(0).locator('button:has-text("¥118,000")'), panel.locator('.x-head'), panel.locator('.x-idle')], 2.4);
-  await clickEl(task(0).locator('.peek'));
-  await p.waitForTimeout(2800);
-  // Booking: only the chosen value goes back; the mover answers with a checklist.
-  await clickEl(task(0).locator('button:has-text("¥118,000")'));
-  await p.waitForTimeout(1300);
-  await camera([task(0).locator('.surface'), panel.locator('.x-body')], 2.2);
-  await p.waitForTimeout(1800);
+  const main = p.locator('.main');
 
-  // 2) The broker that asks for My Number is rejected before rendering.
+  // Scene 1 (whole screen): one sentence; the companies' screens arrive, and the
+  // user's agent settles power and bank by itself, which fold into "済み".
+  await clickEl(p.locator('.suggest'));
+  await p.locator('.msg.agent:has-text("いつもの条件")').waitFor({ timeout: 30000 });
+  await p.waitForTimeout(2000);
+
+  // Scene 2 (close-up, mover + panel): the price table is just components.
+  await camera([card('mover').locator('.peek'), card('mover').locator('button:has-text("¥118,000")'), panel.locator('.x-head'), panel.locator('.x-idle')], 2.4);
+  await clickEl(card('mover').locator('.peek'));
+  await p.waitForTimeout(2900);
+  // Booking sends back only the chosen value; the mover answers with a checklist.
+  await clickEl(card('mover').locator('button:has-text("¥118,000")'));
+  await p.waitForTimeout(1600);
+  await camera([card('mover').locator('.surface'), panel.locator('.x-body')], 2.2);
+  await p.waitForTimeout(2600);
+
+  // Scene 3 (close-up, blocked broker + panel): rejected before rendering.
   await p.locator('.task.st-blocked').waitFor({ timeout: 30000 });
   await camera(null);
   await p.waitForTimeout(300);
-  await p.locator('.main').evaluate((el) => {
-    const card = el.querySelector('.task.st-blocked');
-    el.scrollTo({ top: card.offsetTop - 16 });
-  });
+  await main.evaluate((el) => el.scrollTo({ top: el.querySelector('.task.st-blocked').offsetTop - 16 }));
   await p.waitForTimeout(300);
   await camera([p.locator('.task.st-blocked'), panel.locator('.x-lead')], 2.4);
-  await p.waitForTimeout(3200);
-  await p.locator('.main').evaluate((el) => el.scrollTo({ top: 0 }));
+  await p.waitForTimeout(3300);
+  await main.evaluate((el) => el.scrollTo({ top: 0 }));
   await camera(null);
 
-  // Settle two more from the overview.
-  await clickEl(task(1).locator('button:has-text("選ぶ")').first());
-  await p.waitForTimeout(700);
-  await reveal(task(3));
-  await clickEl(task(3).locator('button:has-text("この内容で予約")'));
-  await p.waitForTimeout(1000);
-
-  // 3) Change the move date: every dependent company re-proposes (whole screen).
-  await p.locator('.main').evaluate((el) => el.scrollTo({ top: 0 }));
+  // Scene 4 (whole screen): change the date; the companies re-check one after another.
   await clickEl(p.locator('.suggest'));
-  await p.locator('.msg.agent:has-text("平日割")').waitFor({ timeout: 30000 });
-  await p.waitForTimeout(1200);
-  await clickEl(task(0).locator('button:has-text("¥92,000")').first());
-  await p.waitForTimeout(900);
-  await clickEl(task(2).locator('button:has-text("申し込む")'));
-  await p.waitForTimeout(700);
-  await reveal(task(4));
-  await clickEl(task(4).locator('button:has-text("予約")'));
-  await p.waitForTimeout(800);
-  await p.locator('.main').evaluate((el) => el.scrollTo({ top: 0, behavior: 'smooth' }));
-  await p.waitForTimeout(2500);
+  await p.locator('.notice').waitFor({ timeout: 30000 });
+  await p.waitForTimeout(2200);
+  await clickEl(card('mover').locator('button:has-text("¥92,000")').first());
+  await p.waitForTimeout(3400);
   const v = p.video();
   await ctx.close(); await b.close();
   console.log(await v.path());
