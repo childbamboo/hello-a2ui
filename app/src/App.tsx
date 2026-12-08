@@ -3,26 +3,23 @@ import type { SurfaceModel } from '@a2ui/web_core';
 import { A2uiSurface, MarkdownContext } from '@a2ui/react';
 import type { ReactCatalogComponent } from '@a2ui/react';
 import { renderMarkdown } from '@a2ui/markdown-it';
+import { ALLOWED_COMPONENTS, DENIED_EXAMPLES, PARTNER_CATALOG_ID, createPartnerProcessor } from './a2ui/partnerCatalog';
 import {
-  ALLOWED_COMPONENTS,
-  DENIED_EXAMPLES,
-  PARTNER_CATALOG_ID,
-  createPartnerProcessor,
-} from './a2ui/partnerCatalog';
-import {
-  AGENTS,
-  INBOX_TIMELINE,
-  agentOfSurface,
-  respondToAction,
-  surfaceOf,
-  type AgentId,
+  INITIAL,
+  LIVE,
+  RESCHEDULE,
+  TASKS,
+  respond,
+  taskOfSurface,
   type Msg,
   type Step,
-} from './agents/approvals';
+  type TaskId,
+  type TaskState,
+} from './agents/moving';
 import './App.css';
 
 type Surface = SurfaceModel<ReactCatalogComponent>;
-type CardState = 'waiting' | 'live' | 'blocked' | 'done' | 'archived';
+type Chat = { id: number; role: 'user' | 'agent'; text: string };
 type LogEntry = {
   id: number;
   t: string;
@@ -33,15 +30,28 @@ type LogEntry = {
   detail?: string;
 };
 
+const PROMPT_1 = '3 月に福岡へ転勤が決まった。引越しの手続きをまとめて進めて';
+const PROMPT_2 = '引越しを 3/22（月）にずらしたい';
+
 const CAPTIONS = [
   '',
-  '経費・契約・稟議・勤怠。各システムのエージェントが、承認カードを 1 つの受信箱に届ける',
-  'カードは JSON で届き、描画するのは自社のコンポーネント。システムごとの画面開発は不要',
-  'パスワード入力欄や外部ログインページを出そうとしたエージェントは、描画の前に拒否',
-  '承認すると、相手のエージェントに返るのは「承認」という結果だけ',
-  '差し戻しの理由も、許可した選択肢から。返るのは選ばれた値だけ',
-  '同じ JSON が、そのままスマホでも',
+  '「転勤が決まった」の一言から、並走する手続きを洗い出す',
+  '各社のエージェントが、手続きの UI をこのアプリの中に直接出す',
+  'マイナンバーの入力欄や外部リンクを出そうとした業者は、描画の前に拒否',
+  '空き枠はライブで更新。選べば、その場で相手の会社に予約が入る',
+  '引越し日を変えると、依存する 5 社に自動で再確認。各社の UI が出し直される',
+  'Excel と電話で半日かかっていた調整が、この画面だけで終わる',
 ];
+
+const STATE_LABEL: Record<TaskState, string> = {
+  idle: '',
+  asking: '問い合わせ中',
+  action: '選択待ち',
+  done: '確定',
+  updating: '再確認中',
+  blocked: 'ブロック',
+  manual: '本人が手続き',
+};
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let seq = 0;
@@ -50,28 +60,47 @@ const now = () =>
 const kindOf = (m: Msg) => Object.keys(m).find((k) => k !== 'version') ?? 'message';
 
 function explain(reason: string) {
-  if (reason.includes('TextField')) return 'パスワードの入力欄を表示しようとした';
-  if (reason.includes('openUrl')) return '外部のログインページへ誘導しようとした';
+  if (reason.includes('TextField')) return 'マイナンバーの入力欄を表示しようとした';
+  if (reason.includes('openUrl')) return '外部の「本人確認ページ」へ誘導しようとした';
   return '許可されていない部品を使おうとした';
 }
 
 export default function App() {
-  const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
   const [caption, setCaption] = useState(0);
-  const [cards, setCards] = useState<Partial<Record<AgentId, CardState>>>({});
-  const [order, setOrder] = useState<AgentId[]>([]);
-  const [blocked, setBlocked] = useState<Partial<Record<AgentId, string[]>>>({});
+  const [chat, setChat] = useState<Chat[]>([
+    { id: ++seq, role: 'agent', text: 'こんにちは。今日は何を進めましょうか？' },
+  ]);
+  const [input, setInput] = useState('');
+  const [suggest, setSuggest] = useState<string | null>(PROMPT_1);
+  const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState(false);
+  const [moveDate, setMoveDate] = useState('3/20（土）');
+  const [dateFlash, setDateFlash] = useState(false);
+  const [states, setStates] = useState<Partial<Record<TaskId, TaskState>>>({});
+  const [blocked, setBlocked] = useState<string[]>([]);
   const [log, setLog] = useState<LogEntry[]>([]);
-  const [result, setResult] = useState<Partial<Record<AgentId, string>>>({});
   const [surfaces, setSurfaces] = useState<Map<string, Surface>>(new Map());
   const logEnd = useRef<HTMLDivElement>(null);
-  const started = useRef(false);
-  const onActionRef = useRef<(a: { name: string; surfaceId: string; context?: unknown }) => void>(
-    () => {},
-  );
+  const chatEnd = useRef<HTMLDivElement>(null);
+  const onActionRef = useRef<(a: { name: string; surfaceId: string; context?: unknown }) => void>(() => {});
 
   const addLog = useCallback((e: Omit<LogEntry, 'id' | 't'>) => {
     setLog((l) => [...l, { ...e, id: ++seq, t: now() }]);
+  }, []);
+
+  const say = useCallback(async (role: Chat['role'], text: string) => {
+    const id = ++seq;
+    if (role === 'user') {
+      setChat((c) => [...c, { id, role, text }]);
+      return;
+    }
+    setChat((c) => [...c, { id, role, text: '' }]);
+    const chars = Array.from(text);
+    for (let i = 2; i <= chars.length + 1; i += 2) {
+      const part = chars.slice(0, i).join('');
+      setChat((c) => c.map((m) => (m.id === id ? { ...m, text: part } : m)));
+      await sleep(16);
+    }
   }, []);
 
   const [processor] = useState(() => createPartnerProcessor((a) => onActionRef.current(a)));
@@ -89,40 +118,38 @@ export default function App() {
   useEffect(() => {
     logEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [log]);
+  useEffect(() => {
+    chatEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [chat, suggest]);
 
   /** Every inbound agent message goes through the A2UI validator first. */
   const deliver = useCallback(
     (step: Step) => {
-      const agent = AGENTS.find((a) => a.id === step.agentId)!;
-      const kind = kindOf(step.message);
-      if (kind === 'createSurface') {
-        setOrder((o) => (o.includes(agent.id) ? o : [...o, agent.id]));
-        setCards((c) => ({ ...c, [agent.id]: c[agent.id] ?? 'waiting' }));
+      const task = TASKS.find((t) => t.id === step.task)!;
+      if (step.message) {
+        const kind = kindOf(step.message);
+        const errors = processor.processMessagesWithErrors([step.message]);
+        if (errors.length) {
+          const reasons = errors.map((e) => e.error.message);
+          setBlocked((b) => [...b, ...reasons]);
+          setStates((s) => ({ ...s, [task.id]: 'blocked' }));
+          setCaption(3);
+          addLog({
+            who: task.company,
+            dir: 'in',
+            kind,
+            result: 'blocked',
+            detail: errors.map((e) => `${e.error.path ?? ''}\n${e.error.message}`).join('\n'),
+          });
+          addLog({ who: task.company, dir: 'out', kind: 'error', result: 'sent', detail: JSON.stringify(errors[0].error, null, 2) });
+          return;
+        }
+        addLog({ who: task.company, dir: 'in', kind, result: 'ok' });
       }
-      const errors = processor.processMessagesWithErrors([step.message]);
-      if (errors.length === 0) {
-        addLog({ who: agent.system, dir: 'in', kind, result: 'ok' });
-        if (kind === 'updateComponents')
-          setCards((c) => (c[agent.id] === 'waiting' ? { ...c, [agent.id]: 'live' } : c));
-        return;
+      if (step.state) {
+        const st = step.state;
+        setStates((s) => (s[task.id] === 'blocked' ? s : { ...s, [task.id]: st }));
       }
-      setBlocked((b) => ({ ...b, [agent.id]: [...(b[agent.id] ?? []), ...errors.map((e) => e.error.message)] }));
-      setCards((c) => ({ ...c, [agent.id]: 'blocked' }));
-      setCaption(3);
-      addLog({
-        who: agent.system,
-        dir: 'in',
-        kind,
-        result: 'blocked',
-        detail: errors.map((e) => `${e.error.path ?? ''}\n${e.error.message}`).join('\n'),
-      });
-      addLog({
-        who: agent.system,
-        dir: 'out',
-        kind: 'error',
-        result: 'sent',
-        detail: JSON.stringify(errors[0], null, 2),
-      });
     },
     [processor, addLog],
   );
@@ -141,181 +168,210 @@ export default function App() {
   );
 
   onActionRef.current = (action) => {
-    const agentId = agentOfSurface(action.surfaceId);
-    const agent = AGENTS.find((a) => a.id === agentId)!;
+    const taskId = taskOfSurface(action.surfaceId);
+    const task = TASKS.find((t) => t.id === taskId)!;
     const context = (action.context ?? {}) as Record<string, unknown>;
     addLog({
-      who: agent.system,
+      who: task.company,
       dir: 'out',
       kind: `action · ${action.name}`,
       result: 'sent',
       detail: JSON.stringify({ context }, null, 2),
     });
-    setCaption((c) => (c === 6 ? 6 : action.name === 'reject' ? 5 : 4));
-    setResult((r) => ({ ...r, [agentId]: action.name === 'reject' ? '差し戻し済み' : '承認済み' }));
-    void play(respondToAction(agentId, action.name, context)).then(async () => {
-      setCards((c) => ({ ...c, [agentId]: 'done' }));
-      await sleep(1600);
-      setCards((c) => ({ ...c, [agentId]: 'archived' }));
-    });
+    setCaption((c) => (c < 4 ? 4 : c));
+    void play(respond(taskId, context));
   };
 
+  // Final caption once everything an agent can settle is settled.
+  const done = TASKS.filter((t) => t.id !== 'scam' && states[t.id] === 'done').length;
+  const total = TASKS.filter((t) => t.id !== 'scam').length;
   useEffect(() => {
-    if (started.current) return;
-    started.current = true;
-    (async () => {
-      await sleep(700);
-      setCaption(1);
-      AGENTS.forEach((a) => addLog({ who: a.system, dir: 'out', kind: 'A2A · 承認依頼を取得', result: 'sent' }));
-      setTimeout(() => setCaption((c) => (c === 1 ? 2 : c)), 1800);
-      await play(INBOX_TIMELINE);
-    })();
-  }, [play, addLog]);
+    if (moveDate.startsWith('3/22') && done === total - 1) setCaption(6);
+  }, [done, total, moveDate]);
 
-  const switchDevice = (d: 'desktop' | 'mobile') => {
-    setDevice(d);
-    if (d === 'mobile') setCaption(6);
+  const runTurn = async (text: string) => {
+    if (busy) return;
+    setBusy(true);
+    setSuggest(null);
+    setInput('');
+    await say('user', text);
+    await sleep(500);
+    if (!started) {
+      setCaption(1);
+      await say('agent', '手続きを 7 件洗い出しました。入居日 3/20（土）を基準に、各社のエージェントへ問い合わせます。');
+      setStarted(true);
+      TASKS.filter((t) => t.agent).forEach((t) =>
+        addLog({ who: t.company, dir: 'out', kind: 'A2A · 問い合わせ', result: 'sent' }),
+      );
+      setTimeout(() => setCaption((c) => (c === 1 ? 2 : c)), 1000);
+      void play(LIVE);
+      await play(INITIAL);
+      await say('agent', '「格安引越ナビ」がマイナンバーの入力を求めてきたため、表示をブロックしました。残りは選ぶだけです。');
+      setSuggest(PROMPT_2);
+    } else {
+      setCaption(5);
+      setMoveDate('3/22（月）');
+      setDateFlash(true);
+      setTimeout(() => setDateFlash(false), 1800);
+      await say('agent', '入居日を 3/22（月）に変更し、関係する 5 社のエージェントに再確認します。');
+      TASKS.filter((t) => t.dependsOn).forEach((t) =>
+        addLog({ who: t.company, dir: 'out', kind: 'A2A · 日程変更', result: 'sent' }),
+      );
+      await play(RESCHEDULE);
+      await say('agent', '電気と銀行は自動で更新済みです。引越し・ガス・ネットは新しい候補から選んでください。平日割で引越し代が ¥30,000 下がります。');
+    }
+    setBusy(false);
   };
 
-  const pending = order.filter((id) => cards[id] === 'live' || cards[id] === 'waiting').length;
-
-  const list = (
-    <div className="cards">
-      {AGENTS.map((a) => a.id).filter((id) => order.includes(id)).map((id) => {
-        const a = AGENTS.find((x) => x.id === id)!;
-        const st = cards[id];
-        const s = surfaces.get(surfaceOf(id));
-        return (
-          <article key={id} className={`card st-${st}`}>
-            <div className="c-head">
-              <span className={`sys sys-${id}`}>{a.system}</span>
-              <span className="c-vendor">{a.vendor}</span>
-              <span className="c-agent">{a.agent}</span>
-              {st === 'archived' ? (
-                <span className="trust done">
-                  <span className="material-symbols-outlined">check</span>
-                  {result[id]}
-                </span>
-              ) : (
-                <span className={`trust ${a.trust}`}>{a.trustLabel}</span>
-              )}
-            </div>
-            {st === 'archived' ? null : st === 'blocked' ? (
-              <div className="blocked">
-                <span className="material-symbols-outlined">block</span>
-                <div>
-                  <strong>このカードは表示されませんでした</strong>
-                  <ul>
-                    {(blocked[id] ?? []).map((r) => (
-                      <li key={r}>
-                        <b>{explain(r)}</b>
-                        <code>{r.replace(`'${PARTNER_CATALOG_ID}'`, 'partner/v1')}</code>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-            ) : s ? (
-              <div className="surface">
-                <A2uiSurface surface={s} />
-              </div>
-            ) : null}
-          </article>
-        );
-      })}
-    </div>
-  );
+  const typeAndSend = async (text: string) => {
+    if (busy) return;
+    const chars = Array.from(text);
+    for (let i = 1; i <= chars.length; i++) {
+      setInput(chars.slice(0, i).join(''));
+      await sleep(30);
+    }
+    await sleep(250);
+    void runTurn(text);
+  };
 
   return (
     <MarkdownContext.Provider value={renderMarkdown}>
       <div className="app">
         <header className="topbar">
           <div className="brand">
-            <span className="mark">P</span>
-            <span className="word">PORTAL</span>
-            <span className="product">承認</span>
+            <span className="mark">
+              <span className="material-symbols-outlined">assistant</span>
+            </span>
+            <span className="word">Mikata</span>
+            <span className="product">あなたのエージェント</span>
           </div>
-          {caption > 0 ? (
+          {caption > 0 && (
             <div className="caption" key={caption}>
               <span className="num">{caption}</span>
               {CAPTIONS[caption]}
             </div>
-          ) : (
-            <div className="search">
-              <span className="material-symbols-outlined">search</span>申請・承認・ドキュメントを検索
-            </div>
           )}
-          <div className="top-right">
-            <div className="seg" role="group" aria-label="表示">
-              <button className={device === 'desktop' ? 'on' : ''} onClick={() => switchDevice('desktop')}>
-                <span className="material-symbols-outlined">desktop_windows</span>PC
-              </button>
-              <button className={device === 'mobile' ? 'on' : ''} onClick={() => switchDevice('mobile')}>
-                <span className="material-symbols-outlined">smartphone</span>スマホ
-              </button>
-            </div>
-            <span className="avatar">KS</span>
-          </div>
+          <span className="avatar">YS</span>
         </header>
 
         <div className="body">
-          <nav className="side">
-            {[
-              ['inbox', '承認待ち', pending],
-              ['send', '自分の申請', 0],
-              ['group', '代理承認', 0],
-              ['history', '処理済み', 0],
-              ['hub', '連携先', 0],
-            ].map(([icon, label, n]) => (
-              <div key={label as string} className={`nav ${label === '承認待ち' ? 'active' : ''}`}>
-                <span className="material-symbols-outlined">{icon}</span>
-                {label}
-                {Number(n) > 0 && <span className="count">{n}</span>}
-              </div>
-            ))}
-          </nav>
+          {/* ---- Conversation with the user's own agent ---- */}
+          <section className="chat">
+            <div className="chat-body">
+              {chat.map((m) => (
+                <div key={m.id} className={`msg ${m.role}`}>
+                  {m.text}
+                </div>
+              ))}
+              {suggest && !busy && (
+                <button className="suggest" onClick={() => typeAndSend(suggest)}>
+                  {suggest}
+                </button>
+              )}
+              <div ref={chatEnd} />
+            </div>
+            <form
+              className="composer"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (input.trim()) void runTurn(input);
+              }}
+            >
+              <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="エージェントに話しかける" disabled={busy} />
+              <button disabled={busy || !input.trim()}>
+                <span className="material-symbols-outlined">arrow_upward</span>
+              </button>
+            </form>
+          </section>
 
-          <main className={`main ${device}`}>
-            {device === 'desktop' ? (
-              <>
-                <div className="m-head">
-                  <h1>承認待ち</h1>
-                  <span className="m-count">{pending} 件</span>
-                  <span className="m-sub">5 つのシステムから · 各社のエージェントが A2UI で送信</span>
-                </div>
-                {order.length === 0 && (
-                  <div className="empty">
-                    <span className="spin" /> 連携システムから承認依頼を取得しています…
-                  </div>
-                )}
-                {list}
-              </>
-            ) : (
-              <div className="phone">
-                <div className="notch" />
-                <div className="p-status">
-                  <span>9:41</span>
-                  <span className="material-symbols-outlined">signal_cellular_alt</span>
-                </div>
-                <div className="p-head">
-                  承認待ち <span className="m-count">{pending} 件</span>
-                </div>
-                <div className="p-body">{list}</div>
+          {/* ---- The project the agent manages, with each company's UI ---- */}
+          <main className="main">
+            {!started ? (
+              <div className="empty">
+                <span className="material-symbols-outlined">checklist</span>
+                <p>エージェントに頼んだ用事が、ここにプロジェクトとしてまとまります。</p>
               </div>
+            ) : (
+              <>
+                <div className="p-head">
+                  <div>
+                    <h1>福岡への引越し</h1>
+                    <div className="keys">
+                      <span className={`key ${dateFlash ? 'flash' : ''}`}>
+                        <em>入居日</em>
+                        {moveDate}
+                      </span>
+                      <span className="key">
+                        <em>新居</em>福岡市中央区大名
+                      </span>
+                    </div>
+                  </div>
+                  <div className="progress">
+                    <span>
+                      確定 <b>{done}</b> / {total}
+                    </span>
+                    <div className="bar">
+                      <div style={{ width: `${(done / total) * 100}%` }} />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="tasks">
+                  {TASKS.map((t) => {
+                    const st = states[t.id] ?? 'idle';
+                    const s = surfaces.get(`task-${t.id}`);
+                    return (
+                      <article key={t.id} className={`task st-${st}`}>
+                        <div className="t-head">
+                          <span className="material-symbols-outlined t-icon">{t.icon}</span>
+                          <span className="t-label">{t.label}</span>
+                          <span className="t-company">{t.company}</span>
+                          {t.dependsOn && <span className="dep">{t.dependsOn}に依存</span>}
+                          <span className={`pill p-${st}`}>{STATE_LABEL[st]}</span>
+                        </div>
+                        {st === 'blocked' ? (
+                          <div className="blocked">
+                            <span className="material-symbols-outlined">block</span>
+                            <div>
+                              <strong>この業者の表示をブロックしました</strong>
+                              <ul>
+                                {blocked.map((r) => (
+                                  <li key={r}>
+                                    <b>{explain(r)}</b>
+                                    <code>{r.replace(`'${PARTNER_CATALOG_ID}'`, 'partner/v1')}</code>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          </div>
+                        ) : st === 'manual' ? (
+                          <div className="manual">
+                            マイナンバーカードで本人が申請（エージェントは代行しない）· 入居日から 14 日以内
+                          </div>
+                        ) : s ? (
+                          <div className="surface">
+                            <A2uiSurface surface={s} />
+                          </div>
+                        ) : st === 'asking' ? (
+                          <div className="asking">
+                            <span className="spin" /> {t.agent} に問い合わせ中…
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </main>
 
+          {/* ---- What crosses the boundary ---- */}
           <aside className="gateway">
             <div className="gw-head">
               <span className="material-symbols-outlined">shield</span>
-              連携エージェントのポリシー
-              <span className="live">適用中</span>
+              企業エージェントへのポリシー
             </div>
             <div className="policy">
-              <div className="p-row">
-                <span className="p-label">外部エージェント用カタログ</span>
-                <code>partner/v1</code>
-              </div>
               <div className="chips">
                 {ALLOWED_COMPONENTS.map((c) => (
                   <span key={c} className="chip ok">
@@ -328,9 +384,7 @@ export default function App() {
                   </span>
                 ))}
               </div>
-              <div className="p-note">
-                エージェントに返すのは action に指定された値だけ。画面のデータは送らない。
-              </div>
+              <div className="p-note">企業に返すのは、あなたが選んだ値だけ。</div>
             </div>
             <div className="log-head">
               <span>通信ログ</span>
@@ -340,14 +394,13 @@ export default function App() {
               {log.map((e) => (
                 <div key={e.id} className={`entry r-${e.result} d-${e.dir}`}>
                   <div className="e-line">
-                    <span className="e-t">{e.t}</span>
                     <span className="e-dir">{e.dir === 'in' ? '受信' : '送信'}</span>
                     <span className="e-kind">{e.kind}</span>
-                    <span className="e-res">
-                      {e.result === 'ok' ? '検証 OK' : e.result === 'blocked' ? '拒否' : ''}
-                    </span>
+                    <span className="e-res">{e.result === 'ok' ? '検証 OK' : e.result === 'blocked' ? '拒否' : ''}</span>
                   </div>
-                  <div className="e-who">{e.who}</div>
+                  <div className="e-who">
+                    {e.t} · {e.who}
+                  </div>
                   {e.detail && <pre>{e.detail}</pre>}
                 </div>
               ))}
