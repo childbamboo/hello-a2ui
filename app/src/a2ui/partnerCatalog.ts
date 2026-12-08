@@ -10,7 +10,7 @@ import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
  * media, or open URLs. Anything outside this list is rejected by the A2UI
  * validator before it ever reaches the screen.
  */
-export const PARTNER_CATALOG_ID = 'https://kobai.example/a2ui/catalogs/partner/v1';
+export const PARTNER_CATALOG_ID = 'https://portal.example/a2ui/catalogs/partner/v1';
 
 export const ALLOWED_COMPONENTS = [
   'Text',

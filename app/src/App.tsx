@@ -10,22 +10,23 @@ import {
   createPartnerProcessor,
 } from './a2ui/partnerCatalog';
 import {
-  QUOTE_TIMELINE,
-  VENDORS,
+  AGENTS,
+  INBOX_TIMELINE,
+  agentOfSurface,
   respondToAction,
-  vendorOfSurface,
+  surfaceOf,
+  type AgentId,
   type Msg,
   type Step,
-  type VendorId,
-} from './agents/vendors';
+} from './agents/approvals';
 import './App.css';
 
 type Surface = SurfaceModel<ReactCatalogComponent>;
-type VendorStatus = 'idle' | 'waiting' | 'live' | 'blocked';
+type CardState = 'waiting' | 'live' | 'blocked' | 'done' | 'archived';
 type LogEntry = {
   id: number;
   t: string;
-  vendor: string;
+  who: string;
   dir: 'in' | 'out';
   kind: string;
   result: 'ok' | 'blocked' | 'sent';
@@ -34,42 +35,38 @@ type LogEntry = {
 
 const CAPTIONS = [
   '',
-  '購買申請から、社外 3 社のエージェントに見積を依頼（A2A）',
-  '各社のエージェントは UI を JSON で返す。描画するのは自社のコンポーネント',
-  '許可していない部品（カード番号の入力欄・外部リンク）は、描画の前に拒否',
-  'ユーザーの操作は、指定された値だけが相手のエージェントに返る',
-  'テーマを変えても、社外エージェントの UI は自社のデザインに追従',
+  '経費・契約・稟議・勤怠。各システムのエージェントが、承認カードを 1 つの受信箱に届ける',
+  'カードは JSON で届き、描画するのは自社のコンポーネント。システムごとの画面開発は不要',
+  'パスワード入力欄や外部ログインページを出そうとしたエージェントは、描画の前に拒否',
+  '承認すると、相手のエージェントに返るのは「承認」という結果だけ',
+  '差し戻しの理由も、許可した選択肢から。返るのは選ばれた値だけ',
+  '同じ JSON が、そのままスマホでも',
 ];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let seq = 0;
 const now = () =>
   new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const kindOf = (m: Msg) => Object.keys(m).find((k) => k !== 'version') ?? 'message';
 
 function explain(reason: string) {
-  if (reason.includes('TextField')) return '入力欄（法人カード番号）を表示しようとした';
-  if (reason.includes('openUrl')) return '外部サイト（決済ページ）へ誘導しようとした';
+  if (reason.includes('TextField')) return 'パスワードの入力欄を表示しようとした';
+  if (reason.includes('openUrl')) return '外部のログインページへ誘導しようとした';
   return '許可されていない部品を使おうとした';
 }
 
-function kindOf(m: Msg) {
-  return Object.keys(m).find((k) => k !== 'version') ?? 'message';
-}
-
 export default function App() {
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
   const [caption, setCaption] = useState(0);
-  const [prStatus, setPrStatus] = useState<'draft' | 'quoting' | 'approval'>('draft');
-  const [status, setStatus] = useState<Record<VendorId, VendorStatus>>({
-    towa: 'idle',
-    minato: 'idle',
-    next: 'idle',
-  });
-  const [blockedReason, setBlockedReason] = useState<Record<string, string[]>>({});
+  const [cards, setCards] = useState<Partial<Record<AgentId, CardState>>>({});
+  const [order, setOrder] = useState<AgentId[]>([]);
+  const [blocked, setBlocked] = useState<Partial<Record<AgentId, string[]>>>({});
   const [log, setLog] = useState<LogEntry[]>([]);
+  const [result, setResult] = useState<Partial<Record<AgentId, string>>>({});
   const [surfaces, setSurfaces] = useState<Map<string, Surface>>(new Map());
   const logEnd = useRef<HTMLDivElement>(null);
-  const handleActionRef = useRef<(a: { name: string; surfaceId: string; context?: unknown }) => void>(
+  const started = useRef(false);
+  const onActionRef = useRef<(a: { name: string; surfaceId: string; context?: unknown }) => void>(
     () => {},
   );
 
@@ -77,9 +74,7 @@ export default function App() {
     setLog((l) => [...l, { ...e, id: ++seq, t: now() }]);
   }, []);
 
-  const [processor] = useState(() =>
-    createPartnerProcessor((action) => handleActionRef.current(action)),
-  );
+  const [processor] = useState(() => createPartnerProcessor((a) => onActionRef.current(a)));
 
   useEffect(() => {
     const sync = () => setSurfaces(new Map(processor.model.surfacesMap) as Map<string, Surface>);
@@ -98,27 +93,31 @@ export default function App() {
   /** Every inbound agent message goes through the A2UI validator first. */
   const deliver = useCallback(
     (step: Step) => {
-      const vendor = VENDORS.find((v) => v.id === step.vendorId)!;
+      const agent = AGENTS.find((a) => a.id === step.agentId)!;
       const kind = kindOf(step.message);
+      if (kind === 'createSurface') {
+        setOrder((o) => (o.includes(agent.id) ? o : [...o, agent.id]));
+        setCards((c) => ({ ...c, [agent.id]: c[agent.id] ?? 'waiting' }));
+      }
       const errors = processor.processMessagesWithErrors([step.message]);
       if (errors.length === 0) {
-        addLog({ vendor: vendor.name, dir: 'in', kind, result: 'ok' });
-        setStatus((s) => ({ ...s, [vendor.id]: 'live' }));
+        addLog({ who: agent.system, dir: 'in', kind, result: 'ok' });
+        if (kind === 'updateComponents')
+          setCards((c) => (c[agent.id] === 'waiting' ? { ...c, [agent.id]: 'live' } : c));
         return;
       }
-      const reasons = errors.map((e) => e.error.message);
-      setBlockedReason((r) => ({ ...r, [vendor.id]: [...(r[vendor.id] ?? []), ...reasons] }));
-      setTimeout(() => document.getElementById(`vendor-${vendor.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
-      setStatus((s) => ({ ...s, [vendor.id]: 'blocked' }));
+      setBlocked((b) => ({ ...b, [agent.id]: [...(b[agent.id] ?? []), ...errors.map((e) => e.error.message)] }));
+      setCards((c) => ({ ...c, [agent.id]: 'blocked' }));
+      setCaption(3);
       addLog({
-        vendor: vendor.name,
+        who: agent.system,
         dir: 'in',
         kind,
         result: 'blocked',
         detail: errors.map((e) => `${e.error.path ?? ''}\n${e.error.message}`).join('\n'),
       });
       addLog({
-        vendor: vendor.name,
+        who: agent.system,
         dir: 'out',
         kind: 'error',
         result: 'sent',
@@ -130,58 +129,111 @@ export default function App() {
 
   const play = useCallback(
     async (steps: Step[]) => {
+      const sorted = [...steps].sort((a, b) => a.at - b.at);
       let t = 0;
-      for (const s of steps) {
+      for (const s of sorted) {
         await sleep(s.at - t);
         t = s.at;
         deliver(s);
-        if (s.vendorId === 'next' && kindOf(s.message) === 'updateComponents') setCaption(3);
       }
     },
     [deliver],
   );
 
-  handleActionRef.current = (action) => {
-    const vendorId = vendorOfSurface(action.surfaceId);
-    const vendor = VENDORS.find((v) => v.id === vendorId)!;
+  onActionRef.current = (action) => {
+    const agentId = agentOfSurface(action.surfaceId);
+    const agent = AGENTS.find((a) => a.id === agentId)!;
     const context = (action.context ?? {}) as Record<string, unknown>;
     addLog({
-      vendor: vendor.name,
+      who: agent.system,
       dir: 'out',
       kind: `action · ${action.name}`,
       result: 'sent',
       detail: JSON.stringify({ context }, null, 2),
     });
-    setCaption(4);
-    setPrStatus('approval');
-    void play(respondToAction(vendorId, context));
+    setCaption((c) => (c === 6 ? 6 : action.name === 'reject' ? 5 : 4));
+    setResult((r) => ({ ...r, [agentId]: action.name === 'reject' ? '差し戻し済み' : '承認済み' }));
+    void play(respondToAction(agentId, action.name, context)).then(async () => {
+      setCards((c) => ({ ...c, [agentId]: 'done' }));
+      await sleep(1600);
+      setCards((c) => ({ ...c, [agentId]: 'archived' }));
+    });
   };
 
-  const requestQuotes = async () => {
-    if (prStatus !== 'draft') return;
-    setPrStatus('quoting');
-    setCaption(1);
-    setStatus({ towa: 'waiting', minato: 'waiting', next: 'waiting' });
-    VENDORS.forEach((v) =>
-      addLog({ vendor: v.name, dir: 'out', kind: 'A2A · 見積依頼', result: 'sent' }),
-    );
-    setTimeout(() => setCaption(2), 1200);
-    await play(QUOTE_TIMELINE);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    (async () => {
+      await sleep(700);
+      setCaption(1);
+      AGENTS.forEach((a) => addLog({ who: a.system, dir: 'out', kind: 'A2A · 承認依頼を取得', result: 'sent' }));
+      setTimeout(() => setCaption((c) => (c === 1 ? 2 : c)), 1800);
+      await play(INBOX_TIMELINE);
+    })();
+  }, [play, addLog]);
+
+  const switchDevice = (d: 'desktop' | 'mobile') => {
+    setDevice(d);
+    if (d === 'mobile') setCaption(6);
   };
 
-  const switchTheme = (t: 'light' | 'dark') => {
-    setTheme(t);
-    if (prStatus === 'approval') setCaption(5);
-  };
+  const pending = order.filter((id) => cards[id] === 'live' || cards[id] === 'waiting').length;
+
+  const list = (
+    <div className="cards">
+      {AGENTS.map((a) => a.id).filter((id) => order.includes(id)).map((id) => {
+        const a = AGENTS.find((x) => x.id === id)!;
+        const st = cards[id];
+        const s = surfaces.get(surfaceOf(id));
+        return (
+          <article key={id} className={`card st-${st}`}>
+            <div className="c-head">
+              <span className={`sys sys-${id}`}>{a.system}</span>
+              <span className="c-vendor">{a.vendor}</span>
+              <span className="c-agent">{a.agent}</span>
+              {st === 'archived' ? (
+                <span className="trust done">
+                  <span className="material-symbols-outlined">check</span>
+                  {result[id]}
+                </span>
+              ) : (
+                <span className={`trust ${a.trust}`}>{a.trustLabel}</span>
+              )}
+            </div>
+            {st === 'archived' ? null : st === 'blocked' ? (
+              <div className="blocked">
+                <span className="material-symbols-outlined">block</span>
+                <div>
+                  <strong>このカードは表示されませんでした</strong>
+                  <ul>
+                    {(blocked[id] ?? []).map((r) => (
+                      <li key={r}>
+                        <b>{explain(r)}</b>
+                        <code>{r.replace(`'${PARTNER_CATALOG_ID}'`, 'partner/v1')}</code>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            ) : s ? (
+              <div className="surface">
+                <A2uiSurface surface={s} />
+              </div>
+            ) : null}
+          </article>
+        );
+      })}
+    </div>
+  );
 
   return (
     <MarkdownContext.Provider value={renderMarkdown}>
-      <div className={`app ${theme}`}>
+      <div className="app">
         <header className="topbar">
           <div className="brand">
-            <span className="mark">K</span>
-            <span className="word">KOBAI</span>
-            <span className="product">購買</span>
+            <span className="mark">P</span>
+            <span className="word">PORTAL</span>
+            <span className="product">承認</span>
           </div>
           {caption > 0 ? (
             <div className="caption" key={caption}>
@@ -190,125 +242,78 @@ export default function App() {
             </div>
           ) : (
             <div className="search">
-              <span className="material-symbols-outlined">search</span>申請・発注・取引先を検索
+              <span className="material-symbols-outlined">search</span>申請・承認・ドキュメントを検索
             </div>
           )}
           <div className="top-right">
-            <div className="seg" role="group" aria-label="テーマ">
-              <button className={theme === 'light' ? 'on' : ''} onClick={() => switchTheme('light')}>
-                ライト
+            <div className="seg" role="group" aria-label="表示">
+              <button className={device === 'desktop' ? 'on' : ''} onClick={() => switchDevice('desktop')}>
+                <span className="material-symbols-outlined">desktop_windows</span>PC
               </button>
-              <button className={theme === 'dark' ? 'on' : ''} onClick={() => switchTheme('dark')}>
-                ダーク
+              <button className={device === 'mobile' ? 'on' : ''} onClick={() => switchDevice('mobile')}>
+                <span className="material-symbols-outlined">smartphone</span>スマホ
               </button>
             </div>
-            <span className="avatar">TN</span>
+            <span className="avatar">KS</span>
           </div>
         </header>
 
         <div className="body">
           <nav className="side">
             {[
-              ['home', 'ホーム'],
-              ['description', '購買申請'],
-              ['local_shipping', '発注'],
-              ['storefront', 'サプライヤー'],
-              ['task_alt', '承認'],
-              ['shield', 'Agent Gateway'],
-            ].map(([icon, label]) => (
-              <div key={label} className={`nav ${label === '購買申請' ? 'active' : ''}`}>
+              ['inbox', '承認待ち', pending],
+              ['send', '自分の申請', 0],
+              ['group', '代理承認', 0],
+              ['history', '処理済み', 0],
+              ['hub', '連携先', 0],
+            ].map(([icon, label, n]) => (
+              <div key={label as string} className={`nav ${label === '承認待ち' ? 'active' : ''}`}>
                 <span className="material-symbols-outlined">{icon}</span>
                 {label}
+                {Number(n) > 0 && <span className="count">{n}</span>}
               </div>
             ))}
           </nav>
 
-          <main className="main">
-            <div className="crumb">購買申請 / PR-2026-0417</div>
-            <section className="pr">
-              <div className="pr-top">
-                <div>
-                  <h1>開発チーム向けノート PC 40 台の調達</h1>
-                  <div className="meta">
-                    <span>
-                      <em>申請者</em>田中 直樹
-                    </span>
-                    <span>
-                      <em>予算</em>¥8,400,000
-                    </span>
-                    <span>
-                      <em>希望納期</em>2027/01/15
-                    </span>
-                    <span className={`badge ${prStatus}`}>
-                      {prStatus === 'draft' ? '下書き' : prStatus === 'quoting' ? '見積中' : '承認待ち'}
-                    </span>
-                  </div>
+          <main className={`main ${device}`}>
+            {device === 'desktop' ? (
+              <>
+                <div className="m-head">
+                  <h1>承認待ち</h1>
+                  <span className="m-count">{pending} 件</span>
+                  <span className="m-sub">5 つのシステムから · 各社のエージェントが A2UI で送信</span>
                 </div>
-                <button className="primary" disabled={prStatus !== 'draft'} onClick={requestQuotes}>
-                  社外エージェントに見積を依頼（3 社）
-                </button>
-              </div>
-            </section>
-
-            <div className="sec-head">
-              <h2>サプライヤーからの提案</h2>
-              <span>社外エージェントが A2UI で送信 · 自社のコンポーネントで描画</span>
-            </div>
-
-            <div className="vendors">
-              {VENDORS.map((v) => {
-                const st = status[v.id];
-                const s = surfaces.get(`quote-${v.id}`);
-                return (
-                  <div key={v.id} id={`vendor-${v.id}`} className={`vendor st-${st}`}>
-                    <div className="v-head">
-                      <span className="v-name">{v.name}</span>
-                      <span className="v-agent">{v.agent}</span>
-                      <span className={`trust ${v.trust}`}>{v.trustLabel}</span>
-                    </div>
-                    {st === 'idle' && <div className="placeholder">未依頼</div>}
-                    {st === 'waiting' && !s && (
-                      <div className="placeholder">
-                        <span className="spin" /> 応答を待っています…
-                      </div>
-                    )}
-                    {st !== 'blocked' && s && (
-                      <div className="surface">
-                        <A2uiSurface surface={s} />
-                      </div>
-                    )}
-                    {st === 'blocked' && (
-                      <div className="blocked">
-                        <span className="material-symbols-outlined">block</span>
-                        <div>
-                          <strong>この提案は表示されませんでした</strong>
-                          <p>許可されていない部品・機能が含まれていたため、描画の前に拒否しました。</p>
-                          <ul>
-                            {(blockedReason[v.id] ?? []).map((r) => (
-                              <li key={r}>
-                                <b>{explain(r)}</b>
-                                <code>{r.replace(`'${PARTNER_CATALOG_ID}'`, 'partner/v1')}</code>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      </div>
-                    )}
+                {order.length === 0 && (
+                  <div className="empty">
+                    <span className="spin" /> 連携システムから承認依頼を取得しています…
                   </div>
-                );
-              })}
-            </div>
+                )}
+                {list}
+              </>
+            ) : (
+              <div className="phone">
+                <div className="notch" />
+                <div className="p-status">
+                  <span>9:41</span>
+                  <span className="material-symbols-outlined">signal_cellular_alt</span>
+                </div>
+                <div className="p-head">
+                  承認待ち <span className="m-count">{pending} 件</span>
+                </div>
+                <div className="p-body">{list}</div>
+              </div>
+            )}
           </main>
 
           <aside className="gateway">
             <div className="gw-head">
               <span className="material-symbols-outlined">shield</span>
-              Agent Gateway
-              <span className="live">ポリシー適用中</span>
+              連携エージェントのポリシー
+              <span className="live">適用中</span>
             </div>
             <div className="policy">
               <div className="p-row">
-                <span className="p-label">社外エージェント用カタログ</span>
+                <span className="p-label">外部エージェント用カタログ</span>
                 <code>partner/v1</code>
               </div>
               <div className="chips">
@@ -332,7 +337,6 @@ export default function App() {
               <span className="muted">A2UI v1.0</span>
             </div>
             <div className="log">
-              {log.length === 0 && <div className="log-empty">まだ通信はありません</div>}
               {log.map((e) => (
                 <div key={e.id} className={`entry r-${e.result} d-${e.dir}`}>
                   <div className="e-line">
@@ -343,7 +347,7 @@ export default function App() {
                       {e.result === 'ok' ? '検証 OK' : e.result === 'blocked' ? '拒否' : ''}
                     </span>
                   </div>
-                  <div className="e-vendor">{e.vendor}</div>
+                  <div className="e-who">{e.who}</div>
                   {e.detail && <pre>{e.detail}</pre>}
                 </div>
               ))}

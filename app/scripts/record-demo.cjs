@@ -27,17 +27,21 @@ const OUT = process.argv[2] || 'demo-video';
     await p.waitForTimeout(350);
     await p.mouse.down(); await p.waitForTimeout(90); await p.mouse.up();
   }
-  await p.waitForTimeout(800);
-  await clickEl(p.locator('button.primary'));
-  // Quotes stream in; the third agent is rejected twice.
-  await p.waitForTimeout(8500);
-  // Pick a configuration on the first quote and order it.
-  await clickEl(p.locator('.surface button:has-text("32GB")').first());
-  await p.waitForTimeout(900);
-  await clickEl(p.locator('.surface button:has-text("この構成で発注申請")').first());
-  await p.waitForTimeout(3800);
-  // The host restyles everything, partner UIs included.
-  await clickEl(p.locator('.seg button:has-text("ダーク")'));
+  // Approval cards arrive from five systems; one agent is rejected twice.
+  await p.waitForTimeout(7200);
+  const card = (sys) => p.locator(`.card:has(.sys-${sys})`);
+  await clickEl(card('expense').locator('button:has-text("承認")').last());
+  await p.waitForTimeout(2600);
+  await clickEl(card('contract').locator('button:has-text("損害賠償の上限")'));
+  await p.waitForTimeout(600);
+  await clickEl(card('contract').locator('button:has-text("差し戻し")'));
+  await p.waitForTimeout(3000);
+  // Same JSON, phone layout — and still interactive.
+  await clickEl(p.locator('.seg button:has-text("スマホ")'));
+  await p.waitForTimeout(1800);
+  await clickEl(card('ringi').locator('button:has-text("承認")').last());
+  await p.waitForTimeout(2600);
+  await clickEl(card('attendance').locator('button:has-text("まとめて承認")'));
   await p.waitForTimeout(3200);
   const v = p.video();
   await ctx.close(); await b.close();
