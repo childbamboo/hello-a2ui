@@ -343,7 +343,7 @@ export default function App() {
           )}
         </header>
 
-        <div className="body">
+        <div className={`body ${focus ? "focused" : ""}`}>
           {/* ---- Conversation with the user's own agent ---- */}
           <section className="chat">
             <div className="chat-body">
@@ -441,8 +441,15 @@ export default function App() {
           </main>
 
           {/* ---- What this screen actually is ---- */}
-          <aside className="explain">
-            <div className="x-head">この画面の正体</div>
+          <aside className={`explain ${focus ? "open" : ""}`}>
+            <div className="x-head">
+              この画面の正体
+              {focus && (
+                <button className="x-close" onClick={() => setFocus(null)} aria-label="閉じる">
+                  ✕
+                </button>
+              )}
+            </div>
             {!focus || !focusTask ? (
               <p className="x-idle">
                 各社から届くのは、画面ではなく<b>部品の組み合わせ（JSON）</b>です。Mikata は部品を描くだけで、引越しの画面は 1 つも持っていません。

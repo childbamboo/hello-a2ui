@@ -10,51 +10,49 @@
       <header>
         <div class="kicker">A2UI のしくみ</div>
         <h1>相手が<mark>部品</mark>を送り、<br />あなたのアプリが描く。</h1>
-        <p class="sub">LLM が書いた文章を、アプリが UI に変換する仕組みではありません。</p>
+        <p class="sub">文章を UI に変換する仕組みではない。</p>
       </header>
 
       <ol class="flow">
         <li class="you">
-          <div class="who">あなた側</div>
           <div class="n">1</div>
           <div class="what">
-            <b>あなたのエージェントが、引越し業者のエージェントに頼む</b>
+            <div class="who">あなた側</div>
+            <b>引越し業者のエージェントに頼む</b>
             <p>渡すのは <span class="tag">入居日 3/20</span> <span class="tag">段ボール 40 箱</span> だけ</p>
           </div>
         </li>
         <li class="them">
-          <div class="who">相手の会社</div>
           <div class="n">2</div>
           <div class="what">
-            <b>相手のエージェントが見せ方を決め、部品を JSON で送る</b>
-            <p>決めるのは相手の LLM。今回は「料金表」にして、Row と Button で組んだ</p>
-            <pre class="json"><span class="hl">{"component":"Button", "action":{"name":"book","context":{"slot":"0320pm"}}}</span>
-{"component":"Text", "text":{"@path":"/price/0320pm"}}</pre>
+            <div class="who">相手の会社</div>
+            <b>見せ方を決め、部品を JSON で送る</b>
+            <pre class="json"><span class="hl">{"component":"Button",</span>
+<span class="hl"> "action":{"name":"book"}}</span></pre>
           </div>
         </li>
         <li class="you">
-          <div class="who">あなた側</div>
           <div class="n">3</div>
           <div class="what">
-            <b>あなたのアプリが検査して、描く</b>
+            <div class="who">あなた側</div>
+            <b>アプリが検査して、描く</b>
             <div class="mock">
-              <div class="row head"><span></span><span>午前</span><span>午後</span></div>
-              <div class="row"><span>3/20（土）</span><button>¥128,000 · 残 3</button><button class="hl">¥118,000 · 残 2</button></div>
+              <div class="row"><span>3/20</span><button>¥128,000</button><button class="hl">¥118,000</button></div>
             </div>
-            <p class="guard">使える部品は、許可した 10 種類だけ。<b>入力欄や外部リンクは描く前に拒否。</b></p>
+            <p class="guard">部品は許可した 10 種類だけ。<b>入力欄は拒否。</b></p>
           </div>
         </li>
         <li class="you">
-          <div class="who">あなた側</div>
           <div class="n">4</div>
           <div class="what">
-            <b>押すと、選んだ値だけが相手に返る</b>
+            <div class="who">あなた側</div>
+            <b>押すと、選んだ値だけが返る</b>
             <pre class="json"><span class="hl">{"name":"book","context":{"slot":"0320pm"}}</span></pre>
           </div>
         </li>
       </ol>
 
-      <footer>hello-a2ui デモより · A2UI v1.0 · 社名・アプリ名は架空 · デモのエージェントは台本で動作（LLM は呼んでいません）</footer>
+      <footer>A2UI v1.0 · 社名は架空 · デモは台本で動作（LLM 不使用）</footer>
     </div>
   </body>
 </html>

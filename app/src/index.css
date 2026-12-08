@@ -1,5 +1,6 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+#root { container-type: inline-size; } /* the app adapts to its own width (phone layout below 640px) */
 body {
   font-family: 'LINE Seed JP', 'Hiragino Sans', 'Noto Sans JP', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;

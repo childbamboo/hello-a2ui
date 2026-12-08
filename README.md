@@ -2,7 +2,7 @@
 
 ![screenshot](docs/screenshot.png)
 
-🎬 デモ動画: [`docs/a2ui-demo.mp4`](docs/a2ui-demo.mp4)（1920×1080 / 42 秒）
+🎬 デモ動画: [`docs/a2ui-demo-mobile.mp4`](docs/a2ui-demo-mobile.mp4)（縦 1080×1350 / 42 秒、スマホ向け）· [`docs/a2ui-demo.mp4`](docs/a2ui-demo.mp4)（横 1920×1080 / 42 秒）
 
 📐 しくみの図: [`docs/how-it-works.png`](docs/how-it-works.png)（1080×1350 / 投稿の 2 枚目用）
 
@@ -67,6 +67,7 @@ http://localhost:5173 を開き、チャット欄の提案（「3 月に福岡�
 - `app/src/App.tsx` — ホスト側（パーソナルエージェントのアプリ）の画面：会話、手続きプロジェクト、「この画面の正体」（届いた JSON と画面の対応、返した値、拒否した部品、やりとりの一覧）
 - `app/diagram.html`, `app/src/diagram/` — しくみの図の元データ。`node scripts/render-diagram.cjs <出力先.png>` で PNG にします（`npm run dev` を起動した状態で）
 - `app/scripts/record-demo.cjs` — Playwright でデモ動画を録画するスクリプト。場面ごとにカードへ寄るカメラの動きも含みます（`npm run dev` を起動した状態で `node scripts/record-demo.cjs <出力先>` を実行）
+- `app/scripts/record-mobile.cjs` — 縦長（4:5）の動画を録画するスクリプト。アプリは幅 640px 未満でスマホ用レイアウト（1 列、「この画面の正体」は下から出るシート）に切り替わり、それを 2 倍に拡大して撮ります
 
 企業名・アプリ名・住所・URL はすべて架空です。「Mikata」は特定の実在サービスを指すものではありません。
 

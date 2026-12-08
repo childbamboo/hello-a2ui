@@ -410,26 +410,26 @@ export function respond(task: TaskId, ctx: Record<string, unknown>): Step[] {
 
 // ---------------------------------------------------------------------------
 // The move date changes: every dependent company is asked again, one after
-// another so the cascade can be followed.
+// another, top to bottom, so the cascade can be followed.
 // ---------------------------------------------------------------------------
-const STAGGER = 800;
+const STAGGER = 900;
 export const RESCHEDULE: Step[] = [
   // Power and bank (already settled) follow the new date on their own.
-  { at: 0, task: 'power', state: 'updating' },
+  { at: STAGGER * 3, task: 'power', state: 'updating' },
   {
-    at: 600,
+    at: STAGGER * 3 + 600,
     task: 'power',
     state: 'done',
     summary: '標準プラン · 3/22 から使用開始（自動で変更）',
     message: data('power', '/', { title: '使用開始 3/22（月）— 自動で変更', note: '東京の契約は 3/21 で自動解約（変更済み）' }),
   },
-  { at: STAGGER, task: 'bank', state: 'updating' },
-  { at: STAGGER + 600, task: 'bank', state: 'done', summary: '住所変更 · 3/22 に適用（自動で変更）', message: data('bank', '/date', '3/22（月）— 自動で変更') },
+  { at: STAGGER * 4, task: 'bank', state: 'updating' },
+  { at: STAGGER * 4 + 600, task: 'bank', state: 'done', summary: '住所変更 · 3/22 に適用（自動で変更）', message: data('bank', '/date', '3/22（月）— 自動で変更') },
 
   // Mover: cancels the Saturday booking; the checklist gives way to a new matrix.
-  { at: STAGGER * 2, task: 'mover', state: 'updating' },
+  { at: 0, task: 'mover', state: 'updating' },
   {
-    at: STAGGER * 2 + 500,
+    at: 500,
     task: 'mover',
     message: comps('mover', [
       ...moverHeader(['matrix']),
@@ -440,7 +440,7 @@ export const RESCHEDULE: Step[] = [
     ]),
   },
   {
-    at: STAGGER * 2 + 650,
+    at: 650,
     task: 'mover',
     state: 'action',
     message: data('mover', '/', {
@@ -451,9 +451,9 @@ export const RESCHEDULE: Step[] = [
   },
 
   // Net: the timeline shifts, new install dates.
-  { at: STAGGER * 3, task: 'net', state: 'updating' },
+  { at: STAGGER, task: 'net', state: 'updating' },
   {
-    at: STAGGER * 3 + 500,
+    at: STAGGER + 500,
     task: 'net',
     message: comps('net', [
       installPicker([
@@ -463,7 +463,7 @@ export const RESCHEDULE: Step[] = [
     ]),
   },
   {
-    at: STAGGER * 3 + 600,
+    at: STAGGER + 600,
     task: 'net',
     state: 'action',
     message: data('net', '/', {
@@ -477,9 +477,9 @@ export const RESCHEDULE: Step[] = [
   },
 
   // Gas: new time slots.
-  { at: STAGGER * 4, task: 'gas', state: 'updating' },
+  { at: STAGGER * 2, task: 'gas', state: 'updating' },
   {
-    at: STAGGER * 4 + 500,
+    at: STAGGER * 2 + 500,
     task: 'gas',
     message: comps('gas', [
       gasPicker([
@@ -488,5 +488,5 @@ export const RESCHEDULE: Step[] = [
       ]),
     ]),
   },
-  { at: STAGGER * 4 + 600, task: 'gas', state: 'action', message: data('gas', '/', { slot: ['0322b'] }) },
+  { at: STAGGER * 2 + 600, task: 'gas', state: 'action', message: data('gas', '/', { slot: ['0322b'] }) },
 ];
