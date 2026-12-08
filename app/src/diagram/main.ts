@@ -1,0 +1,4 @@
+import '@fontsource/line-seed-jp/400.css';
+import '@fontsource/line-seed-jp/700.css';
+import '@fontsource-variable/jetbrains-mono';
+import './diagram.css';

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <title>A2UI のしくみ</title>
+    <script type="module" src="/src/diagram/main.ts"></script>
+  </head>
+  <body>
+    <div class="sheet">
+      <header>
+        <div class="kicker">A2UI のしくみ</div>
+        <h1>届くのは、文章でも画面でもない。<br />画面の<mark>部品の組み合わせ</mark>。</h1>
+      </header>
+
+      <section class="zone them">
+        <div class="zone-label">ハコブ引越センター<span>相手の会社</span></div>
+        <ol>
+          <li>
+            <div class="n">1</div>
+            <div class="what">
+              <b>在庫と料金のデータ</b>
+              <pre class="data">3/20（土）午前  ¥128,000  残 3
+3/20（土）午後  <u>¥118,000  残 2</u></pre>
+            </div>
+          </li>
+          <li>
+            <div class="n">2</div>
+            <div class="what">
+              <b>会社のエージェント（LLM）が、見せ方を決めて部品を選ぶ</b>
+              <p>「日付と時間帯で比べたいはず」→ 料金表にする → <code>Row</code> と <code>Button</code> で組む</p>
+            </div>
+          </li>
+          <li>
+            <div class="n">3</div>
+            <div class="what">
+              <b>A2UI の JSON として送る</b>
+              <pre class="json"><span class="hl">{"id":"c0320pm", "component":"Button",
+ "action":{"event":{"name":"book",
+   "context":{"slot":"0320pm"}}}}</span>
+{"id":"c0320pmL", "component":"Text",
+ "text":{"@path":"/price/0320pm"}}</pre>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <div class="gate">
+        <div class="arrow">↓<span>ネットワーク越しに</span></div>
+        <div class="gate-body">
+          <b>入口で検査：使ってよい部品は 10 種類だけ</b>
+          <div class="chips">
+            <span>Text</span><span>Row</span><span>Column</span><span>List</span><span>Button</span><span>CheckBox</span><span>…</span>
+            <span class="ng">TextField（入力欄）</span><span class="ng">openUrl（外部リンク）</span>
+          </div>
+          <p>マイナンバーの入力欄や外部リンクを含む画面は、<b class="red">描く前に拒否</b>。</p>
+        </div>
+      </div>
+
+      <section class="zone you">
+        <div class="zone-label">Mikata<span>あなたのエージェントのアプリ</span></div>
+        <ol start="4">
+          <li>
+            <div class="n">4</div>
+            <div class="what">
+              <b>部品を描くだけ。料金表の画面は持っていない</b>
+              <div class="mock">
+                <div class="row head"><span></span><span>午前</span><span>午後</span></div>
+                <div class="row"><span>3/20（土）</span><button>¥128,000 · 残 3</button><button class="hl">¥118,000 · 残 2</button></div>
+                <div class="row"><span>3/21（日）</span><button>¥132,000 · 残 1</button><button>¥121,000 · 残 4</button></div>
+              </div>
+            </div>
+          </li>
+          <li>
+            <div class="n">5</div>
+            <div class="what">
+              <b>押すと、相手に返るのは選んだ値だけ</b>
+              <pre class="json"><span class="hl">{"name":"book","context":{"slot":"0320pm"}}</span>  → ハコブ引越センターへ</pre>
+              <p>名前や住所は送らない。予約後の画面（チェックリスト）も、相手が部品で送ってくる。</p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <div class="myth">
+        <div><span class="x">✕</span>LLM が書いた文章を、アプリが解析して UI に変換する（よくある誤解）</div>
+        <div><span class="o">○</span>相手のエージェントが部品を JSON で出し、アプリは許可した部品だけを描く</div>
+      </div>
+
+      <footer>hello-a2ui デモより · A2UI v1.0 · 社名・アプリ名は架空 · デモのエージェントは台本で動作（LLM は呼んでいません）</footer>
+    </div>
+  </body>
+</html>

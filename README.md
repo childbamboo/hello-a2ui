@@ -4,6 +4,8 @@
 
 🎬 デモ動画: [`docs/a2ui-demo.mp4`](docs/a2ui-demo.mp4)（1920×1080 / 44 秒）
 
+📐 しくみの図: [`docs/how-it-works.png`](docs/how-it-works.png)（1080×1350 / 投稿の 2 枚目用）
+
 [A2UI](https://a2ui.org)（Agent-to-User Interface）v1.0 のデモです。
 舞台は、生活者が使う架空のパーソナルエージェントアプリ「Mikata」。
 「3 月に福岡へ転勤が決まった。引越しの手続きをまとめて進めて」と頼むと、エージェントが並走する手続きを洗い出し、引越し業者・電力・ガス・ネット回線・銀行の**各社のエージェントが、自社の手続き UI を A2UI（JSON）でこのアプリの中に直接出します**。
@@ -61,6 +63,7 @@ http://localhost:5173 を開き、チャット欄の提案（「3 月に福岡�
 - `app/src/a2ui/partnerCatalog.ts` — 社外エージェント用カタログと、検証を有効にした `MessageProcessor`
 - `app/src/agents/moving.ts` — 引越し業者・電力・ガス・ネット・銀行・不審な業者のエージェントが送る A2UI v1.0 メッセージ。デモを毎回同じ流れで再現するため**台本で動かしています**（LLM は呼んでいません）。本番では、各社のエージェントが A2A などで同じ形式のメッセージを送ります。
 - `app/src/App.tsx` — ホスト側（パーソナルエージェントのアプリ）の画面：会話、手続きプロジェクト、「この画面の正体」（届いた JSON と画面の対応、返した値、拒否した部品、やりとりの一覧）
+- `app/diagram.html`, `app/src/diagram/` — しくみの図の元データ。`node scripts/render-diagram.cjs <出力先.png>` で PNG にします（`npm run dev` を起動した状態で）
 - `app/scripts/record-demo.cjs` — Playwright でデモ動画を録画するスクリプト。場面ごとにカードへ寄るカメラの動きも含みます（`npm run dev` を起動した状態で `node scripts/record-demo.cjs <出力先>` を実行）
 
 企業名・アプリ名・住所・URL はすべて架空です。「Mikata」は特定の実在サービスを指すものではありません。
