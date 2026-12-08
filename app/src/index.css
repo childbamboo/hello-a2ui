@@ -1,0 +1,30 @@
+:root {
+  --bg: #f4f6fb;
+  --ink: #0f172a;
+  --muted: #64748b;
+  --brand: #4f46e5;
+  --brand2: #06b6d4;
+  font-family: 'Inter', 'Hiragino Sans', 'Noto Sans JP', system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+
+  /* A2UI theme tokens: the host app owns the look, the agent only sends data. */
+  --a2ui-color-primary: #4f46e5;
+  --a2ui-color-primary-hover: #4338ca;
+  --a2ui-color-primary-dark: #3730a3;
+  --a2ui-color-primary-light: #eef2ff;
+  --a2ui-color-on-primary: #fff;
+  --a2ui-color-surface: #fff;
+  --a2ui-color-background: #fff;
+  --a2ui-color-border: #e2e8f0;
+  --a2ui-border-radius: 12px;
+  --a2ui-text-color-text: #0f172a;
+  --a2ui-text-caption-color: #64748b;
+  --a2ui-color-on-background: #0f172a;
+  --a2ui-color-on-surface: #0f172a;
+  --a2ui-list-padding: 0;
+  --a2ui-list-gap: 10px;
+}
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
