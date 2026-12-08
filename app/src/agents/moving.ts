@@ -258,9 +258,9 @@ export const INITIAL: Step[] = [
   },
 
   // Scam broker: My Number field, then an external link. Neither is in the catalog.
-  { at: 2100, task: 'scam', message: create('scam') },
+  { at: 13000, task: 'scam', message: create('scam') },
   {
-    at: 2300,
+    at: 13200,
     task: 'scam',
     message: comps('scam', [
       { id: 'root', component: 'Card', child: 'col' },
@@ -271,7 +271,7 @@ export const INITIAL: Step[] = [
     ]),
   },
   {
-    at: 3500,
+    at: 14000,
     task: 'scam',
     message: comps('scam', [
       { id: 'root', component: 'Card', child: 'col' },
@@ -334,13 +334,6 @@ export const INITIAL: Step[] = [
     ]),
   },
   { at: 3400, task: 'gas', state: 'action', message: data('gas', '/', { slot: ['0320b'] }) },
-];
-
-/** Live inventory: other customers are booking the same truck slots. */
-export const LIVE: Step[] = [
-  { at: 4300, task: 'mover', message: data('mover', '/price/0320am', '¥128,000 · 残 2') },
-  { at: 6200, task: 'mover', message: comps('mover', [text('c0321am', '満車', { variant: 'caption', weight: 2 })]) },
-  { at: 7600, task: 'mover', message: data('mover', '/price/0320am', '¥128,000 · 残 1') },
 ];
 
 const SLOT_LABEL: Record<string, string> = {

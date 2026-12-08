@@ -6,7 +6,6 @@ import { renderMarkdown } from '@a2ui/markdown-it';
 import { ALLOWED_COMPONENTS, DENIED_EXAMPLES, PARTNER_CATALOG_ID, createPartnerProcessor } from './a2ui/partnerCatalog';
 import {
   INITIAL,
-  LIVE,
   RESCHEDULE,
   TASKS,
   respond,
@@ -35,13 +34,9 @@ const PROMPT_2 = '引越しを 3/22（月）にずらしたい';
 
 const CAPTIONS = [
   '',
-  '「転勤が決まった」の一言から、並走する手続きを洗い出す',
-  '各社のエージェントが、手続きの UI をこのアプリの中に直接出す',
-  'マイナンバーの入力欄や外部リンクを出そうとした業者は、描画の前に拒否',
-  '料金表・比較表・タイムライン・確認書。この画面、Mikata 側は 1 つも作っていない',
-  '選べば、その場で相手の会社に予約が入る。予約後の画面も相手のエージェントが差し替える',
-  '引越し日を変えると、依存する 5 社に自動で再確認。各社の UI が出し直される',
-  'Excel と電話で半日かかっていた調整が、この画面だけで終わる',
+  '各社のエージェントが、自分の画面をあなたのエージェントに出す',
+  '危ない画面は、描画の前に拒否',
+  '日付を 1 つ変えると、5 社が自動で出し直す',
 ];
 
 const STATE_LABEL: Record<TaskState, string> = {
@@ -137,7 +132,7 @@ export default function App() {
           const reasons = errors.map((e) => e.error.message);
           setBlocked((b) => [...b, ...reasons]);
           setStates((s) => ({ ...s, [task.id]: 'blocked' }));
-          setCaption(3);
+          setCaption(2);
           addLog({
             who: task.company,
             dir: 'in',
@@ -190,16 +185,11 @@ export default function App() {
       result: 'sent',
       detail: JSON.stringify({ context }, null, 2),
     });
-    setCaption((c) => (c < 5 ? 5 : c));
     void play(respond(taskId, context));
   };
 
-  // Final caption once everything an agent can settle is settled.
   const done = TASKS.filter((t) => t.id !== 'scam' && states[t.id] === 'done').length;
   const total = TASKS.filter((t) => t.id !== 'scam').length;
-  useEffect(() => {
-    if (moveDate.startsWith('3/22') && done === total - 1) setCaption(7);
-  }, [done, total, moveDate]);
 
   const runTurn = async (text: string) => {
     if (busy) return;
@@ -215,14 +205,11 @@ export default function App() {
       TASKS.filter((t) => t.agent).forEach((t) =>
         addLog({ who: t.company, dir: 'out', kind: 'A2A · 問い合わせ', result: 'sent' }),
       );
-      setTimeout(() => setCaption((c) => (c === 1 ? 2 : c)), 1000);
-      void play(LIVE);
       await play(INITIAL);
       await say('agent', '「格安引越ナビ」がマイナンバーの入力を求めてきたため、表示をブロックしました。残りは選ぶだけです。');
-      setCaption(4);
       setSuggest(PROMPT_2);
     } else {
-      setCaption(6);
+      setCaption(3);
       setMoveDate('3/22（月）');
       setDateFlash(true);
       setTimeout(() => setDateFlash(false), 1800);
@@ -345,12 +332,11 @@ export default function App() {
                         {t.structure && s && st !== 'blocked' && (
                           <div className="t-sub">
                             <span className="struct">{t.structure}</span>
-                            <span className="by">画面の形も {t.company} のエージェントが決定</span>
+                            <span className="by" />
                             <button
                               className={`peek ${peek === t.id ? 'on' : ''}`}
                               onClick={() => {
                                 setPeek((p) => (p === t.id ? null : t.id));
-                                setCaption((c) => (c < 4 ? 4 : c));
                               }}
                             >
                               {'{ }'} 届いた JSON
