@@ -155,3 +155,14 @@
 @keyframes fade { from { opacity: 0; transform: translateY(4px); } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 @keyframes pulse { 50% { transform: scale(1.06); } }
+
+/* Heterogeneous company UIs */
+.task.wide { grid-column: span 2; }
+.t-sub { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px dashed var(--line); font-size: 11px; color: var(--muted); }
+.t-sub .struct { font-weight: 600; color: var(--accent); white-space: nowrap; }
+.t-sub .by { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peek { flex-shrink: 0; font: inherit; font-size: 10.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; cursor: pointer; }
+.peek:hover, .peek.on { color: var(--accent); border-color: var(--accent); }
+.json { margin: 0; font-family: var(--mono); max-height: 180px; overflow: auto; padding: 8px 10px; font-size: 10px; line-height: 1.45; background: #1d1f24; color: #d6dae2; white-space: pre; border-bottom: 1px solid var(--line); animation: fade .2s ease-out; }
+.task:not(.wide) .t-sub .by { visibility: hidden; }
+.surface a2ui-choicepicker + a2ui-basic-row { flex-shrink: 0; }

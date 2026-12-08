@@ -33,22 +33,27 @@ const OUT = process.argv[2] || 'demo-video';
   // Company agents answer with their own UI; one is blocked.
   await p.locator('.suggest').waitFor({ timeout: 30000 });
   await p.waitForTimeout(1500);
-  // 2) Book / apply directly inside the company UIs.
-  await clickEl(task(0).locator('button:has-text("予約する")'));
-  await p.waitForTimeout(1300);
-  await clickEl(task(1).locator('button:has-text("申し込む")'));
-  await p.waitForTimeout(1300);
-  await clickEl(task(4).locator('button:has-text("変更を予約")'));
+  // 2) Peek at what actually arrived: just components, no screens in the app.
+  await clickEl(task(1).locator('.peek'));
+  await p.waitForTimeout(2600);
+  await clickEl(task(1).locator('.peek'));
+  await p.waitForTimeout(500);
+  // 3) Book / apply directly inside each company's UI.
+  await clickEl(task(0).locator('button:has-text("¥118,000")'));
+  await p.waitForTimeout(1800);
+  await clickEl(task(1).locator('button:has-text("選ぶ")').first());
+  await p.waitForTimeout(1100);
+  await clickEl(task(3).locator('button:has-text("この内容で予約")'));
   await p.waitForTimeout(1500);
-  // 3) Change the move date: every dependent company re-proposes.
+  // 4) Change the move date: every dependent company re-proposes.
   await clickEl(p.locator('.suggest'));
   await p.locator('.msg.agent:has-text("平日割")').waitFor({ timeout: 30000 });
   await p.waitForTimeout(2200);
-  await clickEl(task(0).locator('button:has-text("予約する")'));
+  await clickEl(task(0).locator('button:has-text("¥92,000")').first());
+  await p.waitForTimeout(1300);
+  await clickEl(task(4).locator('button:has-text("予約")'));
   await p.waitForTimeout(1100);
-  await clickEl(task(2).locator('button:has-text("予約する")'));
-  await p.waitForTimeout(1100);
-  await clickEl(task(3).locator('button:has-text("申し込む")'));
+  await clickEl(task(2).locator('button:has-text("申し込む")'));
   await p.waitForTimeout(3500);
   const v = p.video();
   await ctx.close(); await b.close();

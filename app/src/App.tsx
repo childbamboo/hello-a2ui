@@ -38,7 +38,8 @@ const CAPTIONS = [
   '「転勤が決まった」の一言から、並走する手続きを洗い出す',
   '各社のエージェントが、手続きの UI をこのアプリの中に直接出す',
   'マイナンバーの入力欄や外部リンクを出そうとした業者は、描画の前に拒否',
-  '空き枠はライブで更新。選べば、その場で相手の会社に予約が入る',
+  '料金表・比較表・タイムライン・確認書。この画面、Mikata 側は 1 つも作っていない',
+  '選べば、その場で相手の会社に予約が入る。予約後の画面も相手のエージェントが差し替える',
   '引越し日を変えると、依存する 5 社に自動で再確認。各社の UI が出し直される',
   'Excel と電話で半日かかっていた調整が、この画面だけで終わる',
 ];
@@ -80,6 +81,9 @@ export default function App() {
   const [blocked, setBlocked] = useState<string[]>([]);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [surfaces, setSurfaces] = useState<Map<string, Surface>>(new Map());
+  // Components each company agent has sent, as received (for the "JSON" peek).
+  const [specs, setSpecs] = useState<Partial<Record<TaskId, Record<string, unknown>[]>>>({});
+  const [peek, setPeek] = useState<TaskId | null>(null);
   const logEnd = useRef<HTMLDivElement>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
   const onActionRef = useRef<(a: { name: string; surfaceId: string; context?: unknown }) => void>(() => {});
@@ -145,6 +149,14 @@ export default function App() {
           return;
         }
         addLog({ who: task.company, dir: 'in', kind, result: 'ok' });
+        const uc = (step.message as { updateComponents?: { components: { id: string }[] } }).updateComponents;
+        if (uc) {
+          setSpecs((sp) => {
+            const prev = sp[task.id] ?? [];
+            const ids = new Set(uc.components.map((c) => c.id));
+            return { ...sp, [task.id]: [...prev.filter((c) => !ids.has((c as { id: string }).id)), ...uc.components] };
+          });
+        }
       }
       if (step.state) {
         const st = step.state;
@@ -178,7 +190,7 @@ export default function App() {
       result: 'sent',
       detail: JSON.stringify({ context }, null, 2),
     });
-    setCaption((c) => (c < 4 ? 4 : c));
+    setCaption((c) => (c < 5 ? 5 : c));
     void play(respond(taskId, context));
   };
 
@@ -186,7 +198,7 @@ export default function App() {
   const done = TASKS.filter((t) => t.id !== 'scam' && states[t.id] === 'done').length;
   const total = TASKS.filter((t) => t.id !== 'scam').length;
   useEffect(() => {
-    if (moveDate.startsWith('3/22') && done === total - 1) setCaption(6);
+    if (moveDate.startsWith('3/22') && done === total - 1) setCaption(7);
   }, [done, total, moveDate]);
 
   const runTurn = async (text: string) => {
@@ -207,9 +219,10 @@ export default function App() {
       void play(LIVE);
       await play(INITIAL);
       await say('agent', '「格安引越ナビ」がマイナンバーの入力を求めてきたため、表示をブロックしました。残りは選ぶだけです。');
+      setCaption(4);
       setSuggest(PROMPT_2);
     } else {
-      setCaption(5);
+      setCaption(6);
       setMoveDate('3/22（月）');
       setDateFlash(true);
       setTimeout(() => setDateFlash(false), 1800);
@@ -321,7 +334,7 @@ export default function App() {
                     const st = states[t.id] ?? 'idle';
                     const s = surfaces.get(`task-${t.id}`);
                     return (
-                      <article key={t.id} className={`task st-${st}`}>
+                      <article key={t.id} className={`task st-${st} ${t.wide ? 'wide' : ''}`}>
                         <div className="t-head">
                           <span className="material-symbols-outlined t-icon">{t.icon}</span>
                           <span className="t-label">{t.label}</span>
@@ -329,6 +342,27 @@ export default function App() {
                           {t.dependsOn && <span className="dep">{t.dependsOn}に依存</span>}
                           <span className={`pill p-${st}`}>{STATE_LABEL[st]}</span>
                         </div>
+                        {t.structure && s && st !== 'blocked' && (
+                          <div className="t-sub">
+                            <span className="struct">{t.structure}</span>
+                            <span className="by">画面の形も {t.company} のエージェントが決定</span>
+                            <button
+                              className={`peek ${peek === t.id ? 'on' : ''}`}
+                              onClick={() => {
+                                setPeek((p) => (p === t.id ? null : t.id));
+                                setCaption((c) => (c < 4 ? 4 : c));
+                              }}
+                            >
+                              {'{ }'} 届いた JSON
+                            </button>
+                          </div>
+                        )}
+                        {peek === t.id && (
+                          <pre className="json">
+                            {`// ${t.company} のエージェントが送った部品（${(specs[t.id] ?? []).length} 個）\n` +
+                              (specs[t.id] ?? []).map((c) => JSON.stringify(c)).join('\n')}
+                          </pre>
+                        )}
                         {st === 'blocked' ? (
                           <div className="blocked">
                             <span className="material-symbols-outlined">block</span>

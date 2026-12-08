@@ -6,7 +6,7 @@ import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
  * The catalog the host grants to *external* (partner) agents.
  *
  * It is a strict subset of the A2UI v1.0 basic catalog: partner agents may
- * show information and offer choices, but may not render free-text inputs,
+ * show information, offer choices and checkboxes, but may not render free-text inputs,
  * media, or open URLs. Anything outside this list is rejected by the A2UI
  * validator before it ever reaches the screen.
  */
@@ -22,6 +22,7 @@ export const ALLOWED_COMPONENTS = [
   'Divider',
   'Button',
   'ChoicePicker',
+  'CheckBox',
 ] as const;
 
 export const DENIED_EXAMPLES = ['TextField', 'DateTimeInput', 'Image', 'Video', 'openUrl'];
