@@ -1,7 +1,7 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body {
-  font-family: 'Inter Variable', 'Noto Sans JP', 'Noto Sans CJK JP', 'Hiragino Sans', system-ui, sans-serif;
+  font-family: 'LINE Seed JP', 'Hiragino Sans', 'Noto Sans JP', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   font-feature-settings: 'palt' 1;
 }

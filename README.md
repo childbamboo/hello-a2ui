@@ -2,7 +2,7 @@
 
 ![screenshot](docs/screenshot.png)
 
-🎬 デモ動画: [`docs/a2ui-demo.mp4`](docs/a2ui-demo.mp4)（1920×1080 / 42 秒）
+🎬 デモ動画: [`docs/a2ui-demo.mp4`](docs/a2ui-demo.mp4)（1920×1080 / 44 秒）
 
 [A2UI](https://a2ui.org)（Agent-to-User Interface）v1.0 のデモです。
 舞台は、生活者が使う架空のパーソナルエージェントアプリ「Mikata」。
@@ -19,7 +19,9 @@
 
 ## 5 社の画面は、Mikata 側で 1 つも作っていない
 
-各カードの中身は、各社のエージェントが基本部品（`Row` `Column` `List` `Button` …）を組み合わせて送ってきた JSON です。Mikata が持っているのは部品の描画だけで、「料金表」や「比較表」という画面は持っていません。カードの「{ } 届いた JSON」を押すと、届いた部品の一覧を見られます。
+各カードの中身は、各社のエージェントが基本部品（`Row` `Column` `List` `Button` …）を組み合わせて送ってきた JSON です。Mikata が持っているのは部品の描画だけで、「料金表」や「比較表」という画面は持っていません。カードの「正体を見る」を押すと、右側の「この画面の正体」に、届いた JSON の一部が出ます。黄色の行が、画面の黄色い部分に対応します。ボタンを押したときは、相手に返る値（例: `{"name":"book","context":{"slot":"0320pm"}}`）がそこに出ます。
+
+A2UI は「LLM が書いた文章を、アプリが UI に変換する」仕組みではありません。相手のエージェント（本番では LLM）が最初から部品の組み合わせを JSON で出し、アプリはそれを描くだけです。
 
 | 会社 | 情報の構造 | 操作 |
 | --- | --- | --- |
@@ -37,7 +39,7 @@ A2UI v1.0 の基本カタログから、表示と選択に必要な部品だけ�
 - 許可: `Text` `Icon` `Row` `Column` `List` `Card` `Divider` `Button` `ChoicePicker` `CheckBox`
 - 不許可: `TextField` `DateTimeInput` `Image` `Video` などの部品と、`openUrl` 関数
 
-`MessageProcessor` を `allowUnknownElements: false` で動かしているので、カタログにない部品や関数を含むメッセージは、`@a2ui/web_core` の検証で丸ごと拒否されます。拒否の理由は、仕様どおりの `error` メッセージとしてエージェントに返ります（右側の通信ログに出ている英語のエラーは、ライブラリが実際に返したものです）。
+`MessageProcessor` を `allowUnknownElements: false` で動かしているので、カタログにない部品や関数を含むメッセージは、`@a2ui/web_core` の検証で丸ごと拒否されます。拒否されると、右側に拒否された部品（`TextField` と `openUrl` を使うボタン）が赤で出ます。本番では、ライブラリが返す検証エラー（下記）を仕様どおりの `error` メッセージとして相手のエージェントに返します。
 
 ```
 Unknown component type 'TextField' not found in catalog '.../partner/v1'.
@@ -58,9 +60,9 @@ http://localhost:5173 を開き、チャット欄の提案（「3 月に福岡�
 
 - `app/src/a2ui/partnerCatalog.ts` — 社外エージェント用カタログと、検証を有効にした `MessageProcessor`
 - `app/src/agents/moving.ts` — 引越し業者・電力・ガス・ネット・銀行・不審な業者のエージェントが送る A2UI v1.0 メッセージ。デモを毎回同じ流れで再現するため**台本で動かしています**（LLM は呼んでいません）。本番では、各社のエージェントが A2A などで同じ形式のメッセージを送ります。
-- `app/src/App.tsx` — ホスト側（パーソナルエージェントのアプリ）の画面：会話、手続きプロジェクト、ポリシーと通信ログ
+- `app/src/App.tsx` — ホスト側（パーソナルエージェントのアプリ）の画面：会話、手続きプロジェクト、「この画面の正体」（届いた JSON と画面の対応、返した値、拒否した部品、やりとりの一覧）
 - `app/scripts/record-demo.cjs` — Playwright でデモ動画を録画するスクリプト。場面ごとにカードへ寄るカメラの動きも含みます（`npm run dev` を起動した状態で `node scripts/record-demo.cjs <出力先>` を実行）
 
 企業名・アプリ名・住所・URL はすべて架空です。「Mikata」は特定の実在サービスを指すものではありません。
 
-使用パッケージ: `@a2ui/react@0.17.0`, `@a2ui/web_core@0.17.0`, `@a2ui/markdown-it`, `material-symbols`, `@fontsource-variable/inter`
+使用パッケージ: `@a2ui/react@0.17.0`, `@a2ui/web_core@0.17.0`, `@a2ui/markdown-it`, `material-symbols`, `@fontsource/line-seed-jp`（LINE Seed JP, SIL OFL 1.1）, `@fontsource-variable/jetbrains-mono`

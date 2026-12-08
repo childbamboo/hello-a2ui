@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SurfaceModel } from '@a2ui/web_core';
 import { A2uiSurface, MarkdownContext } from '@a2ui/react';
 import type { ReactCatalogComponent } from '@a2ui/react';
 import { renderMarkdown } from '@a2ui/markdown-it';
-import { ALLOWED_COMPONENTS, DENIED_EXAMPLES, PARTNER_CATALOG_ID, createPartnerProcessor } from './a2ui/partnerCatalog';
+import { ALLOWED_COMPONENTS, createPartnerProcessor } from './a2ui/partnerCatalog';
 import {
   INITIAL,
   RESCHEDULE,
@@ -19,15 +19,16 @@ import './App.css';
 
 type Surface = SurfaceModel<ReactCatalogComponent>;
 type Chat = { id: number; role: 'user' | 'agent'; text: string };
-type LogEntry = {
-  id: number;
-  t: string;
-  who: string;
-  dir: 'in' | 'out';
-  kind: string;
-  result: 'ok' | 'blocked' | 'sent';
-  detail?: string;
-};
+type Comp = Record<string, unknown> & { id: string; component: string };
+
+/** What crossed the boundary, in plain words (replaces a raw protocol log). */
+type Event = { id: number; dir: 'in' | 'out' | 'ng'; who: string; what: string };
+
+/** The panel that explains the screen currently in focus. */
+type Focus =
+  | { kind: 'recv'; task: TaskId }
+  | { kind: 'send'; task: TaskId; payload: Record<string, unknown> }
+  | { kind: 'blocked'; task: TaskId };
 
 const PROMPT_1 = '3 月に福岡へ転勤が決まった。引越しの手続きをまとめて進めて';
 const PROMPT_2 = '引越しを 3/22（月）にずらしたい';
@@ -49,23 +50,32 @@ const STATE_LABEL: Record<TaskState, string> = {
   manual: '本人が手続き',
 };
 
+/**
+ * Which received components to show for each company's screen, and which
+ * element on screen they correspond to. `need` picks the variant whose
+ * components arrived most recently.
+ */
+type Excerpt = { need: string; ids: string[]; hl: string[]; dom?: string; lead: string };
+const EXCERPTS: Partial<Record<TaskId, Excerpt[]>> = {
+  mover: [
+    { need: 'todo', ids: ['todo', 'todoItem'], hl: ['todoItem'], dom: '受け取り', lead: 'チェックリストも、業者のエージェントが送ってきた部品。List が CheckBox を項目の数だけ並べる。' },
+    { need: 'r0322', ids: ['r0322', 'c0322pm', 'c0322pmL'], hl: ['c0322pm', 'c0322pmL'], dom: '¥92,000', lead: '料金表という画面は Mikata にない。届くのは Row と Button の組み合わせだけ。' },
+    { need: 'r0320', ids: ['r0320', 'c0320pm', 'c0320pmL'], hl: ['c0320pm', 'c0320pmL'], dom: '¥118,000', lead: '料金表という画面は Mikata にない。届くのは Row と Button の組み合わせだけ。' },
+  ],
+  power: [{ need: 'cb', ids: ['cm', 'cm0', 'cm1', 'pstdbb'], hl: ['pstdbb'], dom: '選ぶ', lead: '比較表も、Row を縦に積んだだけ。どの行を出すかは電力会社が決める。' }],
+  net: [{ need: 'steps', ids: ['steps', 'step', 'stepW'], hl: ['steps', 'step'], lead: 'タイムラインは、List がデータの件数だけ Row を繰り返したもの。' }],
+  bank: [{ need: 'kva', ids: ['kva', 'kval', 'kvav'], hl: ['kvav'], dom: '福岡市中央区', lead: '確認書は、ラベルと値の Text を Row で並べたもの。値はデータから差し込まれる。' }],
+  gas: [{ need: 'slot', ids: ['slot', 'go'], hl: ['slot'], dom: '15–17', lead: 'ガスは選択肢を 1 つ出すだけ。画面の大きさも相手が決める。' }],
+};
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let seq = 0;
-const now = () =>
-  new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const kindOf = (m: Msg) => Object.keys(m).find((k) => k !== 'version') ?? 'message';
-
-function explain(reason: string) {
-  if (reason.includes('TextField')) return 'マイナンバーの入力欄を表示しようとした';
-  if (reason.includes('openUrl')) return '外部の「本人確認ページ」へ誘導しようとした';
-  return '許可されていない部品を使おうとした';
-}
+const short = (c: Comp) => JSON.stringify(c);
 
 export default function App() {
   const [caption, setCaption] = useState(0);
-  const [chat, setChat] = useState<Chat[]>([
-    { id: ++seq, role: 'agent', text: 'こんにちは。今日は何を進めましょうか？' },
-  ]);
+  const [chat, setChat] = useState<Chat[]>([{ id: ++seq, role: 'agent', text: 'こんにちは。今日は何を進めましょうか？' }]);
   const [input, setInput] = useState('');
   const [suggest, setSuggest] = useState<string | null>(PROMPT_1);
   const [busy, setBusy] = useState(false);
@@ -73,19 +83,16 @@ export default function App() {
   const [moveDate, setMoveDate] = useState('3/20（土）');
   const [dateFlash, setDateFlash] = useState(false);
   const [states, setStates] = useState<Partial<Record<TaskId, TaskState>>>({});
-  const [blocked, setBlocked] = useState<string[]>([]);
-  const [log, setLog] = useState<LogEntry[]>([]);
+  const [events, setEvents] = useState<Event[]>([]);
   const [surfaces, setSurfaces] = useState<Map<string, Surface>>(new Map());
-  // Components each company agent has sent, as received (for the "JSON" peek).
-  const [specs, setSpecs] = useState<Partial<Record<TaskId, Record<string, unknown>[]>>>({});
-  const [peek, setPeek] = useState<TaskId | null>(null);
-  const logEnd = useRef<HTMLDivElement>(null);
+  // Every component each company has sent, with the order it arrived in.
+  const [specs, setSpecs] = useState<Partial<Record<TaskId, Record<string, { c: Comp; n: number }>>>>({});
+  const [rejected, setRejected] = useState<{ comps: Comp[]; reason: string }[]>([]);
+  const [focus, setFocus] = useState<Focus | null>(null);
   const chatEnd = useRef<HTMLDivElement>(null);
   const onActionRef = useRef<(a: { name: string; surfaceId: string; context?: unknown }) => void>(() => {});
 
-  const addLog = useCallback((e: Omit<LogEntry, 'id' | 't'>) => {
-    setLog((l) => [...l, { ...e, id: ++seq, t: now() }]);
-  }, []);
+  const addEvent = useCallback((e: Omit<Event, 'id'>) => setEvents((l) => [...l, { ...e, id: ++seq }].slice(-14)), []);
 
   const say = useCallback(async (role: Chat['role'], text: string) => {
     const id = ++seq;
@@ -115,9 +122,6 @@ export default function App() {
   }, [processor]);
 
   useEffect(() => {
-    logEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [log]);
-  useEffect(() => {
     chatEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [chat, suggest]);
 
@@ -127,30 +131,28 @@ export default function App() {
       const task = TASKS.find((t) => t.id === step.task)!;
       if (step.message) {
         const kind = kindOf(step.message);
+        const uc = (step.message as { updateComponents?: { components: Comp[] } }).updateComponents;
         const errors = processor.processMessagesWithErrors([step.message]);
         if (errors.length) {
-          const reasons = errors.map((e) => e.error.message);
-          setBlocked((b) => [...b, ...reasons]);
+          const reason = errors[0].error.message;
+          setRejected((r) => [...r, { comps: uc?.components ?? [], reason }]);
           setStates((s) => ({ ...s, [task.id]: 'blocked' }));
           setCaption(2);
-          addLog({
-            who: task.company,
-            dir: 'in',
-            kind,
-            result: 'blocked',
-            detail: errors.map((e) => `${e.error.path ?? ''}\n${e.error.message}`).join('\n'),
-          });
-          addLog({ who: task.company, dir: 'out', kind: 'error', result: 'sent', detail: JSON.stringify(errors[0].error, null, 2) });
+          setFocus({ kind: 'blocked', task: task.id });
+          const what = /TextField/.test(reason) ? 'TextField（入力欄）' : /openUrl/.test(reason) ? 'openUrl（外部リンク）' : '許可外の部品';
+          addEvent({ dir: 'ng', who: task.company, what: `${what} を拒否` });
           return;
         }
-        addLog({ who: task.company, dir: 'in', kind, result: 'ok' });
-        const uc = (step.message as { updateComponents?: { components: { id: string }[] } }).updateComponents;
         if (uc) {
+          const n = ++seq;
           setSpecs((sp) => {
-            const prev = sp[task.id] ?? [];
-            const ids = new Set(uc.components.map((c) => c.id));
-            return { ...sp, [task.id]: [...prev.filter((c) => !ids.has((c as { id: string }).id)), ...uc.components] };
+            const prev = { ...(sp[task.id] ?? {}) };
+            for (const c of uc.components) prev[c.id] = { c, n };
+            return { ...sp, [task.id]: prev };
           });
+          addEvent({ dir: 'in', who: task.company, what: `画面の部品 ${uc.components.length} 個` });
+        } else if (kind === 'updateDataModel') {
+          addEvent({ dir: 'in', who: task.company, what: 'データ（金額・日付）' });
         }
       }
       if (step.state) {
@@ -158,7 +160,7 @@ export default function App() {
         setStates((s) => (s[task.id] === 'blocked' ? s : { ...s, [task.id]: st }));
       }
     },
-    [processor, addLog],
+    [processor, addEvent],
   );
 
   const play = useCallback(
@@ -178,14 +180,13 @@ export default function App() {
     const taskId = taskOfSurface(action.surfaceId);
     const task = TASKS.find((t) => t.id === taskId)!;
     const context = (action.context ?? {}) as Record<string, unknown>;
-    addLog({
-      who: task.company,
-      dir: 'out',
-      kind: `action · ${action.name}`,
-      result: 'sent',
-      detail: JSON.stringify({ context }, null, 2),
+    const payload = { name: action.name, context };
+    addEvent({ dir: 'out', who: task.company, what: `${action.name} ${JSON.stringify(context)}` });
+    setFocus({ kind: 'send', task: taskId, payload });
+    void play(respond(taskId, context)).then(async () => {
+      await sleep(900);
+      setFocus((f) => (f?.kind === 'send' && f.task === taskId && EXCERPTS[taskId] ? { kind: 'recv', task: taskId } : f));
     });
-    void play(respond(taskId, context));
   };
 
   const done = TASKS.filter((t) => t.id !== 'scam' && states[t.id] === 'done').length;
@@ -202,21 +203,16 @@ export default function App() {
       setCaption(1);
       await say('agent', '手続きを 7 件洗い出しました。入居日 3/20（土）を基準に、各社のエージェントへ問い合わせます。');
       setStarted(true);
-      TASKS.filter((t) => t.agent).forEach((t) =>
-        addLog({ who: t.company, dir: 'out', kind: 'A2A · 問い合わせ', result: 'sent' }),
-      );
       await play(INITIAL);
       await say('agent', '「格安引越ナビ」がマイナンバーの入力を求めてきたため、表示をブロックしました。残りは選ぶだけです。');
       setSuggest(PROMPT_2);
     } else {
       setCaption(3);
+      setFocus(null);
       setMoveDate('3/22（月）');
       setDateFlash(true);
       setTimeout(() => setDateFlash(false), 1800);
       await say('agent', '入居日を 3/22（月）に変更し、関係する 5 社のエージェントに再確認します。');
-      TASKS.filter((t) => t.dependsOn).forEach((t) =>
-        addLog({ who: t.company, dir: 'out', kind: 'A2A · 日程変更', result: 'sent' }),
-      );
       await play(RESCHEDULE);
       await say('agent', '電気と銀行は自動で更新済みです。引越し・ガス・ネットは新しい候補から選んでください。平日割で引越し代が ¥30,000 下がります。');
     }
@@ -234,24 +230,44 @@ export default function App() {
     void runTurn(text);
   };
 
+  // ---- The explanation panel -------------------------------------------------
+  const excerpt = (task: TaskId): Excerpt | undefined => {
+    const sp = specs[task] ?? {};
+    const options = (EXCERPTS[task] ?? []).filter((e) => sp[e.need]);
+    return options.sort((a, b) => sp[b.need].n - sp[a.need].n)[0];
+  };
+  const focusEx = focus?.kind === 'recv' ? excerpt(focus.task) : undefined;
+
+  // Mark the on-screen element the highlighted JSON lines describe.
+  useLayoutEffect(() => {
+    document.querySelectorAll('.hl-target').forEach((el) => el.classList.remove('hl-target'));
+    if (!focus || focus.kind !== 'recv' || !focusEx) return;
+    const root = document.querySelector(`[data-task="${focus.task}"] .surface`);
+    if (!root) return;
+    if (!focusEx.dom) {
+      root.classList.add('hl-target');
+      return;
+    }
+    const el = [...root.querySelectorAll('button, .a2ui-text, label')].find((e) => e.textContent?.includes(focusEx.dom!));
+    (el?.closest('a2ui-checkbox') ?? el)?.classList.add('hl-target');
+  });
+
+  const focusTask = focus ? TASKS.find((t) => t.id === focus.task)! : null;
+
   return (
     <MarkdownContext.Provider value={renderMarkdown}>
       <div className="app">
         <header className="topbar">
           <div className="brand">
-            <span className="mark">
-              <span className="material-symbols-outlined">assistant</span>
-            </span>
             <span className="word">Mikata</span>
             <span className="product">あなたのエージェント</span>
           </div>
           {caption > 0 && (
             <div className="caption" key={caption}>
-              <span className="num">{caption}</span>
+              <span className="num">{String(caption).padStart(2, '0')}</span>
               {CAPTIONS[caption]}
             </div>
           )}
-          <span className="avatar">YS</span>
         </header>
 
         <div className="body">
@@ -278,7 +294,7 @@ export default function App() {
               }}
             >
               <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="エージェントに話しかける" disabled={busy} />
-              <button disabled={busy || !input.trim()}>
+              <button disabled={busy || !input.trim()} aria-label="送信">
                 <span className="material-symbols-outlined">arrow_upward</span>
               </button>
             </form>
@@ -287,29 +303,19 @@ export default function App() {
           {/* ---- The project the agent manages, with each company's UI ---- */}
           <main className="main">
             {!started ? (
-              <div className="empty">
-                <span className="material-symbols-outlined">checklist</span>
-                <p>エージェントに頼んだ用事が、ここにプロジェクトとしてまとまります。</p>
-              </div>
+              <div className="empty">エージェントに頼んだ用事が、ここにまとまります。</div>
             ) : (
               <>
                 <div className="p-head">
                   <div>
                     <h1>福岡への引越し</h1>
                     <div className="keys">
-                      <span className={`key ${dateFlash ? 'flash' : ''}`}>
-                        <em>入居日</em>
-                        {moveDate}
-                      </span>
-                      <span className="key">
-                        <em>新居</em>福岡市中央区大名
-                      </span>
+                      <span className={`key ${dateFlash ? 'flash' : ''}`}>入居日 {moveDate}</span>
+                      <span className="key">新居 福岡市中央区大名</span>
                     </div>
                   </div>
                   <div className="progress">
-                    <span>
-                      確定 <b>{done}</b> / {total}
-                    </span>
+                    <b>{done}</b> / {total} 確定
                     <div className="bar">
                       <div style={{ width: `${(done / total) * 100}%` }} />
                     </div>
@@ -320,61 +326,33 @@ export default function App() {
                   {TASKS.map((t) => {
                     const st = states[t.id] ?? 'idle';
                     const s = surfaces.get(`task-${t.id}`);
+                    const inFocus = focus?.task === t.id;
                     return (
-                      <article key={t.id} className={`task st-${st} ${t.wide ? 'wide' : ''}`}>
+                      <article key={t.id} data-task={t.id} className={`task st-${st} ${t.wide ? 'wide' : ''} ${inFocus ? 'in-focus' : ''}`}>
                         <div className="t-head">
-                          <span className="material-symbols-outlined t-icon">{t.icon}</span>
                           <span className="t-label">{t.label}</span>
                           <span className="t-company">{t.company}</span>
-                          {t.dependsOn && <span className="dep">{t.dependsOn}に依存</span>}
-                          <span className={`pill p-${st}`}>{STATE_LABEL[st]}</span>
-                        </div>
-                        {t.structure && s && st !== 'blocked' && (
-                          <div className="t-sub">
-                            <span className="struct">{t.structure}</span>
-                            <span className="by" />
-                            <button
-                              className={`peek ${peek === t.id ? 'on' : ''}`}
-                              onClick={() => {
-                                setPeek((p) => (p === t.id ? null : t.id));
-                              }}
-                            >
-                              {'{ }'} 届いた JSON
+                          {t.structure && s && st !== 'blocked' && EXCERPTS[t.id] && (
+                            <button className="peek" onClick={() => setFocus(inFocus && focus?.kind === 'recv' ? null : { kind: 'recv', task: t.id })}>
+                              正体を見る
                             </button>
-                          </div>
-                        )}
-                        {peek === t.id && (
-                          <pre className="json">
-                            {`// ${t.company} のエージェントが送った部品（${(specs[t.id] ?? []).length} 個）\n` +
-                              (specs[t.id] ?? []).map((c) => JSON.stringify(c)).join('\n')}
-                          </pre>
-                        )}
+                          )}
+                          <span className={`status s-${st}`}>{STATE_LABEL[st]}</span>
+                        </div>
                         {st === 'blocked' ? (
                           <div className="blocked">
-                            <span className="material-symbols-outlined">block</span>
-                            <div>
-                              <strong>この業者の表示をブロックしました</strong>
-                              <ul>
-                                {blocked.map((r) => (
-                                  <li key={r}>
-                                    <b>{explain(r)}</b>
-                                    <code>{r.replace(`'${PARTNER_CATALOG_ID}'`, 'partner/v1')}</code>
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
+                            <strong>この業者の画面は表示していません</strong>
+                            <span>マイナンバーの入力欄と、外部の「本人確認ページ」へのリンクを出そうとしました。</span>
                           </div>
                         ) : st === 'manual' ? (
-                          <div className="manual">
-                            マイナンバーカードで本人が申請（エージェントは代行しない）· 入居日から 14 日以内
-                          </div>
+                          <div className="manual">マイナンバーカードで本人が申請（エージェントは代行しない）· 入居日から 14 日以内</div>
                         ) : s ? (
                           <div className="surface">
                             <A2uiSurface surface={s} />
                           </div>
                         ) : st === 'asking' ? (
                           <div className="asking">
-                            <span className="spin" /> {t.agent} に問い合わせ中…
+                            <span className="spin" /> {t.agent} に問い合わせ中
                           </div>
                         ) : null}
                       </article>
@@ -385,46 +363,72 @@ export default function App() {
             )}
           </main>
 
-          {/* ---- What crosses the boundary ---- */}
-          <aside className="gateway">
-            <div className="gw-head">
-              <span className="material-symbols-outlined">shield</span>
-              企業エージェントへのポリシー
-            </div>
-            <div className="policy">
-              <div className="chips">
-                {ALLOWED_COMPONENTS.map((c) => (
-                  <span key={c} className="chip ok">
-                    {c}
-                  </span>
-                ))}
-                {DENIED_EXAMPLES.map((c) => (
-                  <span key={c} className="chip ng">
-                    {c}
-                  </span>
-                ))}
+          {/* ---- What this screen actually is ---- */}
+          <aside className="explain">
+            <div className="x-head">この画面の正体</div>
+            {!focus || !focusTask ? (
+              <p className="x-idle">
+                各社から届くのは、画面ではなく<b>部品の組み合わせ（JSON）</b>です。Mikata は部品を描くだけで、引越しの画面は 1 つも持っていません。
+              </p>
+            ) : focus.kind === 'recv' && focusEx ? (
+              <div className="x-body" key={`r-${focus.task}-${focusEx.need}`}>
+                <div className="x-route">
+                  {focusTask.company} <span>→</span> Mikata
+                </div>
+                <p className="x-lead">{focusEx.lead}</p>
+                <pre className="x-code">
+                  {focusEx.ids
+                    .map((id) => specs[focus.task]?.[id]?.c)
+                    .filter((c): c is Comp => !!c)
+                    .map((c) => (
+                      <code key={c.id} className={focusEx.hl.includes(c.id) ? 'hl' : ''}>
+                        {short(c)}
+                      </code>
+                    ))}
+                </pre>
+                <p className="x-foot">色の付いた行が、画面の色の付いた部分です。</p>
               </div>
-              <div className="p-note">企業に返すのは、あなたが選んだ値だけ。</div>
-            </div>
-            <div className="log-head">
-              <span>通信ログ</span>
-              <span className="muted">A2UI v1.0</span>
-            </div>
-            <div className="log">
-              {log.map((e) => (
-                <div key={e.id} className={`entry r-${e.result} d-${e.dir}`}>
-                  <div className="e-line">
-                    <span className="e-dir">{e.dir === 'in' ? '受信' : '送信'}</span>
-                    <span className="e-kind">{e.kind}</span>
-                    <span className="e-res">{e.result === 'ok' ? '検証 OK' : e.result === 'blocked' ? '拒否' : ''}</span>
-                  </div>
-                  <div className="e-who">
-                    {e.t} · {e.who}
-                  </div>
-                  {e.detail && <pre>{e.detail}</pre>}
+            ) : focus.kind === 'send' ? (
+              <div className="x-body" key={`s-${focus.task}-${JSON.stringify(focus.payload)}`}>
+                <div className="x-route">
+                  Mikata <span>→</span> {focusTask.company}
+                </div>
+                <p className="x-lead">押したときに相手へ返るのは、この値だけ。名前や住所は送りません。</p>
+                <pre className="x-code">
+                  <code className="hl">{JSON.stringify(focus.payload)}</code>
+                </pre>
+              </div>
+            ) : focus.kind === 'blocked' ? (
+              <div className="x-body ng" key={`b-${rejected.length}`}>
+                <div className="x-route">
+                  {focusTask.company} <span>→</span> Mikata
+                </div>
+                <p className="x-lead">
+                  社外のエージェントに使わせる部品は <b>{ALLOWED_COMPONENTS.length} 種類だけ</b>。入力欄（TextField）や外部リンク（openUrl）は、その中にありません。描画する前に拒否し、相手にはエラーを返します。
+                </p>
+                <pre className="x-code">
+                  {rejected.flatMap(({ comps }) =>
+                    comps
+                      .filter((c) => c.component === 'TextField' || JSON.stringify(c).includes('openUrl'))
+                      .map((c) => (
+                        <code key={c.id + c.component} className="ng">
+                          {short(c)}
+                        </code>
+                      )),
+                  )}
+                </pre>
+              </div>
+            ) : null}
+
+            <div className="x-log">
+              <div className="x-log-head">やりとり</div>
+              {events.map((e) => (
+                <div key={e.id} className={`ev ev-${e.dir}`}>
+                  <span className="ev-dir">{e.dir === 'in' ? '受信' : e.dir === 'out' ? '送信' : '拒否'}</span>
+                  <span className="ev-who">{e.who}</span>
+                  <span className="ev-what">{e.what}</span>
                 </div>
               ))}
-              <div ref={logEnd} />
             </div>
           </aside>
         </div>

@@ -31,21 +31,25 @@ const BASE = 1.5;
   await p.goto('http://localhost:5173/');
   await p.waitForTimeout(1200);
 
-  /** Zoom so that the element fills the frame (null = whole screen). */
-  async function camera(loc, maxScale = 2.6) {
-    if (loc) await reveal(loc);
+  /** Zoom so that the given elements fill the frame (none = whole screen). */
+  async function camera(locs, maxScale = 2.6) {
+    const els = [];
+    for (const l of locs ?? []) els.push(await l.elementHandle());
     await p.evaluate(
-      ({ el, maxScale, BASE }) => {
+      ({ els, maxScale, BASE }) => {
         const root = document.getElementById('root');
         const cam = window.__cam;
         let next = { tx: 0, ty: 0, s: BASE };
-        if (el) {
-          const r = el.getBoundingClientRect();
-          // Back to untransformed layout coordinates.
-          const x = (r.left - cam.tx) / cam.s, y = (r.top - cam.ty) / cam.s;
-          const w = r.width / cam.s, h = r.height / cam.s;
-          const s = Math.min(maxScale, (1920 * 0.9) / w, (1080 * 0.82) / h);
-          let tx = 960 - (x + w / 2) * s, ty = 560 - (y + h / 2) * s;
+        if (els.length) {
+          // Union of the elements, back in untransformed layout coordinates.
+          const rs = els.map((el) => el.getBoundingClientRect());
+          const x0 = (Math.min(...rs.map((r) => r.left)) - cam.tx) / cam.s;
+          const y0 = (Math.min(...rs.map((r) => r.top)) - cam.ty) / cam.s;
+          const x1 = (Math.max(...rs.map((r) => r.right)) - cam.tx) / cam.s;
+          const y1 = (Math.max(...rs.map((r) => r.bottom)) - cam.ty) / cam.s;
+          const w = x1 - x0, h = y1 - y0;
+          const s = Math.min(maxScale, (1920 * 0.94) / w, (1080 * 0.86) / h);
+          let tx = 960 - (x0 + w / 2) * s, ty = 560 - (y0 + h / 2) * s;
           tx = Math.min(0, Math.max(1920 - 1280 * s, tx));
           ty = Math.min(0, Math.max(1080 - 720 * s, ty));
           next = { tx, ty, s };
@@ -53,7 +57,7 @@ const BASE = 1.5;
         window.__cam = next;
         root.style.transform = `translate(${next.tx}px,${next.ty}px) scale(${next.s})`;
       },
-      { el: loc ? await loc.elementHandle() : null, maxScale, BASE },
+      { els, maxScale, BASE },
     );
     await p.waitForTimeout(1000);
   }
@@ -82,25 +86,29 @@ const BASE = 1.5;
   await task(4).locator('button:has-text("予約")').waitFor({ timeout: 30000 });
   await p.waitForTimeout(700);
 
-  // Close-up: what arrived is just components.
-  await camera(task(1));
-  await clickEl(task(1).locator('.peek'));
-  await p.waitForTimeout(1900);
-  await clickEl(task(1).locator('.peek'));
-  await p.waitForTimeout(300);
-  if (await p.locator('.json').count()) throw new Error('JSON peek did not close');
-
-  // Close-up: book on the mover's price matrix; it becomes a checklist.
-  await camera(task(0), 2.2);
+  // Close-up on the mover with the explanation panel: the price table is just components.
+  const panel = p.locator('.explain');
+  await camera([task(0).locator('.peek'), task(0).locator('button:has-text("¥118,000")'), panel.locator('.x-head'), panel.locator('.x-idle')], 2.4);
+  await clickEl(task(0).locator('.peek'));
+  await p.waitForTimeout(2800);
+  // Booking: only the chosen value goes back; the mover answers with a checklist.
   await clickEl(task(0).locator('button:has-text("¥118,000")'));
-  await p.waitForTimeout(1700);
+  await p.waitForTimeout(1300);
+  await camera([task(0).locator('.surface'), panel.locator('.x-body')], 2.2);
+  await p.waitForTimeout(1800);
 
   // 2) The broker that asks for My Number is rejected before rendering.
   await p.locator('.task.st-blocked').waitFor({ timeout: 30000 });
   await camera(null);
-  await p.waitForTimeout(400);
-  await camera(p.locator('.task.st-blocked'));
-  await p.waitForTimeout(2400);
+  await p.waitForTimeout(300);
+  await p.locator('.main').evaluate((el) => {
+    const card = el.querySelector('.task.st-blocked');
+    el.scrollTo({ top: card.offsetTop - 16 });
+  });
+  await p.waitForTimeout(300);
+  await camera([p.locator('.task.st-blocked'), panel.locator('.x-lead')], 2.4);
+  await p.waitForTimeout(3200);
+  await p.locator('.main').evaluate((el) => el.scrollTo({ top: 0 }));
   await camera(null);
 
   // Settle two more from the overview.
